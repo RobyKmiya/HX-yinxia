@@ -92,6 +92,15 @@ contextBridge.exposeInMainWorld('yinxia', {
   onBackgroundChanged: (cb) => ipcRenderer.on('background:changed', (_e, b) => cb(b)),
   backgroundSync: (payload) => ipcRenderer.send('background:sync', payload),
 
+  // M5：转换中心
+  convertFormats: () => ipcRenderer.invoke('convert:formats'),
+  convertStart: (ids, opts) => ipcRenderer.invoke('convert:start', { ids, opts }),
+  convertQueue: () => ipcRenderer.invoke('convert:queue'),
+  convertCancel: (jobId) => ipcRenderer.invoke('convert:cancel', jobId),
+  convertPickDir: () => ipcRenderer.invoke('convert:pick-dir'),
+  convertClearFinished: () => ipcRenderer.invoke('convert:clear-finished'),
+  onConvertProgress: (cb) => ipcRenderer.on('convert:progress', (_e, job) => cb(job)),
+
   onScanProgress: (cb) => ipcRenderer.on('scan:progress', (_e, p) => cb(p)),
   onScanDone: (cb) => ipcRenderer.on('scan:done', (_e, r) => cb(r)),
   onLibraryEvent: (cb) => ipcRenderer.on('library:event', (_e, ev) => cb(ev))

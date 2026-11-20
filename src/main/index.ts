@@ -1,5 +1,5 @@
 // 音匣 · 主进程入口（M0 曲库 + M1 播放引擎）
-import { app, BrowserWindow, ipcMain, dialog, Tray, Menu, nativeImage, screen } from 'electron'
+import { app, BrowserWindow, ipcMain, dialog, Tray, Menu, nativeImage, screen, shell } from 'electron'
 import { join, normalize } from 'node:path'
 import { existsSync, readFileSync, appendFileSync, mkdirSync, statSync, renameSync } from 'node:fs'
 
@@ -39,6 +39,8 @@ import {
 import { batchFavorite, batchRating, removeTracks, statsSummary } from './core/batch.mjs'
 import { exportM3U, exportM3UCopy, importM3U } from './core/m3u.mjs'
 import { autoPairLyrics, parseLyricText } from './core/lyrics.mjs'
+import { FORMATS, formatOf, convertOne, outputPathFor, verifyLossless, fileSize } from './core/convert.mjs'
+import { parseFile as parseAudioMeta } from 'music-metadata'
 
 // 启动取证日志（无论从 shell/资源管理器/快捷方式启动都可查）
 // 轮转：超过 2MB 就把当前档挤成 main-boot.log.1（只留一份旧档），
@@ -331,6 +333,194 @@ function stopDecode() {
   decodeToken++
 }
 
+// ---------------- M5.1 转换中心：任务队列 ----------------
+type ConvertOpts = {
+  format: string
+  bitrate?: number | null
+  vbr?: boolean
+  sampleRate?: number | null
+  bitDepth?: number | null
+  channels?: number | null
+  outDir?: string | null
+  keepOriginal?: boolean
+  verify?: boolean
+}
+type ConvertJob = {
+  id: number
+  dbId: number
+  trackId: number
+  title: string
+  input: string
+  output: string
+  format: string
+  opts: ConvertOpts
+  status: 'queued' | 'running' | 'done' | 'error' | 'canceled'
+  progress: number
+  error?: string | null
+  duration: number
+  size: number
+  verified?: boolean
+  problems?: string[]
+}
+
+const convertQueue: ConvertJob[] = []
+let convertActive: ConvertJob | null = null
+let convertKill: (() => void) | null = null
+
+function emitConvert(job: ConvertJob) {
+  for (const w of BrowserWindow.getAllWindows()) {
+    if (!w.isDestroyed()) w.webContents.send('convert:progress', job)
+  }
+}
+
+function persistConvert(job: ConvertJob) {
+  try {
+    db.prepare('UPDATE jobs SET status=?, progress=?, out_path=?, error=? WHERE id=?').run(
+      job.status, job.progress, job.output || null, job.error || null, job.dbId
+    )
+  } catch (err) {
+    bootLog('convert: 落库失败 ' + (err as Error).message)
+  }
+}
+
+/** 把一首歌塞进转换队列（同步建 DB 行，返回 job） */
+function enqueueConvert(trackId: number, opts: ConvertOpts): ConvertJob | { error: string } {
+  const fmt = formatOf(opts.format)
+  if (!fmt) return { error: '不支持的目标格式' }
+  const tr = db.prepare('SELECT id, title, path, duration_s FROM tracks WHERE id=?').get(trackId) as any
+  if (!tr) return { error: '曲目不存在' }
+  const output = outputPathFor(tr.path, opts.format, opts.outDir || null)
+  const payload = JSON.stringify({ trackId, title: tr.title, opts })
+  const info = db.prepare(
+    "INSERT INTO jobs (kind, payload_json, status, progress, out_path, created_at) VALUES ('convert', ?, 'queued', 0, ?, ?)"
+  ).run(payload, null, new Date().toISOString())
+  const job: ConvertJob = {
+    id: Number(info.lastInsertRowid),
+    dbId: Number(info.lastInsertRowid),
+    trackId,
+    title: tr.title || tr.path.split(/[\\/]/).pop(),
+    input: tr.path,
+    output,
+    format: opts.format,
+    opts,
+    status: 'queued',
+    progress: 0,
+    duration: tr.duration_s || 0,
+    size: 0
+  }
+  convertQueue.push(job)
+  emitConvert(job)
+  void pumpConvert()
+  return job
+}
+
+async function pumpConvert() {
+  if (convertActive) return
+  const job = convertQueue.find((j) => j.status === 'queued')
+  if (!job) return
+  convertActive = job
+  job.status = 'running'
+  job.progress = 0
+  persistConvert(job)
+  emitConvert(job)
+  bootLog(`convert: 开始 ${job.title} → ${formatOf(job.format)?.label} ${job.output.split(/[\\/]/).pop()}`)
+
+  let lastEmit = 0
+  const onProgress = (p: number) => {
+    job.progress = p
+    const now = Date.now()
+    if (now - lastEmit > 120 || p >= 1) {
+      lastEmit = now
+      emitConvert(job)
+    }
+  }
+
+  // 源信息（时长兜底 + 无损校验基准）
+  let srcFmt: any = null
+  try {
+    const src = await parseAudioMeta(job.input, { duration: true })
+    srcFmt = src.format
+    if (!job.duration && src.format.duration) job.duration = src.format.duration
+  } catch {
+    /* 源读不出就只比时长（可能为 0），不阻塞转换 */
+  }
+
+  const res = await convertOne(
+    ffmpegPath(),
+    {
+      input: job.input,
+      output: job.output,
+      format: job.format,
+      bitrate: job.opts.bitrate ?? undefined,
+      sampleFmt: job.opts.vbr ? 'vbr' : 'cbr',
+      sampleRate: job.opts.sampleRate ?? null,
+      bitDepth: job.opts.bitDepth ?? null,
+      channels: job.opts.channels ?? null,
+      withCover: true
+    },
+    { durationSec: job.duration, onProgress, onSpawn: (h: { kill: () => void }) => (convertKill = h.kill) }
+  )
+  convertKill = null
+
+  if (!res.ok) {
+    job.status = 'error'
+    job.error = res.error || '转码失败'
+    job.progress = 0
+  } else {
+    job.size = fileSize(job.output)
+    // 无损目标默认回读校验（时长 + 位深/采样率不降级）
+    if (job.opts.verify !== false && !formatOf(job.format)?.lossy) {
+      try {
+        const dst = await parseAudioMeta(job.output, { duration: true })
+        const ref = {
+          duration: job.duration || null,
+          // 用户显式指定过的维度不与源比较（选了 16bit 就说明愿意降）
+          bitDepth: job.opts.bitDepth ? null : srcFmt?.bitsPerSample ?? null,
+          sampleRate: job.opts.sampleRate ? null : srcFmt?.sampleRate ?? null
+        }
+        let problems = verifyLossless(ref, dst.format)
+        // 时长不符先别急着判死：小众容器（TTA/WMA）的头部时长常和真实解码时长不一致，
+        // 用 ffmpeg 快路探测做仲裁，谁对听谁的。
+        if (problems.some((p) => p.includes('时长不符')) && job.duration) {
+          const [srcDur, dstDur] = await Promise.all([
+            probeDuration(ffmpegPath(), job.input),
+            probeDuration(ffmpegPath(), job.output)
+          ])
+          if (srcDur && dstDur && Math.abs(srcDur - dstDur) <= 0.3) {
+            problems = problems.filter((p) => !p.includes('时长不符'))
+            // 顺手把库里不准的时长修了
+            if (Math.abs(srcDur - (job.duration || 0)) > 0.5) {
+              db.prepare('UPDATE tracks SET duration_s=? WHERE id=?').run(srcDur, job.trackId)
+            }
+          }
+        }
+        job.problems = problems
+        job.verified = problems.length === 0
+        if (problems.length) bootLog(`convert: 校验异常 ${job.title} — ${problems.join('；')}`)
+      } catch (err) {
+        job.verified = false
+        job.problems = ['目标文件回读失败：' + (err as Error).message]
+      }
+    }
+    job.status = 'done'
+    job.progress = 1
+    // 可选：转换成功后把原文件丢进回收站（默认保留）
+    if (job.opts.keepOriginal === false) {
+      try {
+        await shell.trashItem(job.input)
+        db.prepare('UPDATE tracks SET missing=1 WHERE id=?').run(job.trackId)
+      } catch (err) {
+        bootLog('convert: 原文件进回收站失败 ' + (err as Error).message)
+      }
+    }
+  }
+  persistConvert(job)
+  emitConvert(job)
+  bootLog(`convert: ${job.status === 'done' ? '完成' : '失败'} ${job.title}${job.error ? ' — ' + job.error : ''}`)
+  convertActive = null
+  void pumpConvert() // 继续下一个
+}
+
 function makeTray(iconDataUrl) {
   if (tray) return
   try {
@@ -541,6 +731,76 @@ function registerIpc() {
         s.pump.proc?.stdout?.resume?.()
       }
     }
+  })
+
+  // ---- M5.1 转换中心 ----
+  ipcMain.handle('convert:formats', () => FORMATS)
+  ipcMain.handle('convert:start', (_e, payload) => {
+    const ids: number[] = Array.isArray(payload?.ids) ? payload.ids : []
+    const opts: ConvertOpts = payload?.opts || { format: 'mp3' }
+    if (!ids.length) return { queued: 0, errors: ['没有选中曲目'] }
+    const errors: string[] = []
+    let queued = 0
+    for (const id of ids) {
+      const r = enqueueConvert(Number(id), opts)
+      if ('error' in r) errors.push(`${id}: ${r.error}`)
+      else queued++
+    }
+    return { queued, errors }
+  })
+  ipcMain.handle('convert:queue', () => {
+    // 内存里有的用内存态（带实时进度），历史任务从库补
+    const rows = db.prepare(
+      "SELECT id, payload_json, status, progress, out_path, error, created_at FROM jobs WHERE kind='convert' ORDER BY id DESC LIMIT 200"
+    ).all() as any[]
+    const mem = new Map(convertQueue.map((j) => [j.dbId, j]))
+    return rows.map((r) => {
+      const live = mem.get(r.id)
+      if (live) return { ...live, createdAt: r.created_at }
+      let payload: any = {}
+      try { payload = JSON.parse(r.payload_json || '{}') } catch {}
+      return {
+        id: r.id, dbId: r.id, trackId: payload.trackId, title: payload.title || '',
+        input: '', output: r.out_path || '', format: payload.opts?.format || '',
+        opts: payload.opts || {}, status: r.status, progress: r.progress,
+        error: r.error, duration: 0, size: 0, createdAt: r.created_at
+      }
+    })
+  })
+  ipcMain.handle('convert:cancel', (_e, jobId) => {
+    const id = Number(jobId)
+    const job = convertQueue.find((j) => j.dbId === id)
+    if (!job) return false
+    if (job.status === 'running' && convertActive === job) {
+      convertKill?.()
+      job.status = 'canceled'
+      job.error = '已取消'
+      convertActive = null
+      persistConvert(job)
+      emitConvert(job)
+      void pumpConvert()
+      return true
+    }
+    if (job.status === 'queued') {
+      job.status = 'canceled'
+      job.error = '已取消'
+      persistConvert(job)
+      emitConvert(job)
+      return true
+    }
+    return false
+  })
+  ipcMain.handle('convert:pick-dir', async () => {
+    const r = await dialog.showOpenDialog({ properties: ['openDirectory', 'createDirectory'] })
+    return r.canceled || !r.filePaths.length ? null : r.filePaths[0]
+  })
+  ipcMain.handle('convert:clear-finished', () => {
+    for (let i = convertQueue.length - 1; i >= 0; i--) {
+      const s = convertQueue[i].status
+      if (s === 'done' || s === 'error' || s === 'canceled') convertQueue.splice(i, 1)
+    }
+    db.prepare("DELETE FROM jobs WHERE kind='convert' AND status IN ('done','error','canceled')").run()
+    return true
   })
 
   // ---- M2：视图 / 歌单 / 批量 / M3U8 ----
@@ -761,6 +1021,13 @@ if (!gotLock) {
     bootLog('whenReady: Electron 就绪，初始化数据库')
     db = openDb(join(DATA_DIR, 'library'))
     settings = loadSettings(DATA_DIR)
+    // 上次退出时没跑完的转换任务：标记中断，避免 UI 一直显示「进行中」
+    try {
+      const n = db.prepare(
+        "UPDATE jobs SET status='error', error='上次退出中断' WHERE kind='convert' AND status IN ('queued','running')"
+      ).run().changes
+      if (n) bootLog(`convert: ${n} 个中断任务已标记`)
+    } catch {}
     registerIpc()
     createWindow()
     if (settings.scanOnStart && settings.folders.length) {

@@ -17,6 +17,7 @@
     "test:scanner": "node scripts/test-scanner.mjs",
     "test:worklet": "node scripts/test-worklet.mjs",
     "test:decode": "node scripts/test-decode-args.mjs",
+    "test:convert": "node scripts/test-convert.mjs",
     "postinstall": "node scripts/fix-sqlite-prebuild.mjs || node -e \"process.exit(0)\""
   },
   "dependencies": {

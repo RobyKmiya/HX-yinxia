@@ -135,6 +135,60 @@ export interface YinxiaBridge {
   onScanProgress: (cb: (p: ScanProgress) => void) => void
   onScanDone: (cb: (r: ScanReport) => void) => void
   onLibraryEvent: (cb: (ev: { type: string; file?: string; error?: string }) => void) => void
+
+  // M5 转换中心
+  convertFormats: () => Promise<Record<string, ConvertFormat>>
+  convertStart: (ids: number[], opts: ConvertOptions) => Promise<{ queued: number; errors: string[] }>
+  convertQueue: () => Promise<ConvertJob[]>
+  convertCancel: (jobId: number) => Promise<boolean>
+  convertPickDir: () => Promise<string | null>
+  convertClearFinished: () => Promise<boolean>
+  onConvertProgress: (cb: (job: ConvertJob) => void) => void
+}
+
+export interface ConvertFormat {
+  label: string
+  ext: string
+  codec: string
+  lossy: boolean
+  cover: boolean
+  bitrates: number[]
+  defaultBitrate?: number
+  vbr: boolean
+  bitDepths: number[]
+  defaultBitDepth?: number
+  sampleRates: number[]
+}
+
+export interface ConvertOptions {
+  format: string
+  bitrate?: number | null
+  vbr?: boolean
+  sampleRate?: number | null
+  bitDepth?: number | null
+  channels?: number | null
+  outDir?: string | null
+  keepOriginal?: boolean
+  verify?: boolean
+}
+
+export interface ConvertJob {
+  id: number
+  dbId: number
+  trackId: number
+  title: string
+  input: string
+  output: string
+  format: string
+  opts: ConvertOptions
+  status: 'queued' | 'running' | 'done' | 'error' | 'canceled'
+  progress: number
+  error?: string | null
+  duration: number
+  size: number
+  verified?: boolean
+  problems?: string[]
+  createdAt?: string
 }
 
 declare global {

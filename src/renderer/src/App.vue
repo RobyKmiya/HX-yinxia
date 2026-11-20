@@ -2,6 +2,7 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import { useLibraryStore, SORT_LABELS } from './stores/library'
 import { usePlayerStore, MODE_LABELS } from './stores/player'
+import ConvertPanel from './ConvertPanel.vue'
 import type { TrackRow } from './types'
 
 const store = useLibraryStore()
@@ -136,6 +137,9 @@ function switchNav(item: { key: string; label: string }) {
   } else if (item.key === 'playlist') {
     void store.togglePlaylistList()
     if (store.showPlaylistList) activeNav.value = 'playlist'
+  } else if (item.key === 'convert') {
+    // 不清空选择：转换中心要靠「曲库里选好的那几首」
+    store.message = ''
   } else if (item.key === 'settings') {
     store.context = 'settings'
     store.clearSelection()
@@ -439,7 +443,7 @@ watch(activeLyricIdx, (i) => {
       </div>
 
       <div class="content-wrap">
-        <section class="content">
+        <section class="content" v-show="activeNav !== 'convert'">
           <!-- 设置视图（M4：背景 + 桌面歌词样式） -->
           <div v-if="store.context === 'settings'" class="settings-view">
             <div class="set-block">
@@ -594,6 +598,11 @@ watch(activeLyricIdx, (i) => {
           <div v-if="store.rows.length" class="count">
             共 {{ store.rows.length }} 首 · 单击选中（Ctrl 多选 / Shift 范围）· 双击播放
           </div>
+        </section>
+
+        <!-- M5.1 转换中心 -->
+        <section v-if="activeNav === 'convert'" class="content">
+          <ConvertPanel />
         </section>
 
         <!-- 右侧面板：队列 / 歌词 -->
