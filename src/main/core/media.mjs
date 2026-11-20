@@ -13,6 +13,10 @@ export function needsEngineB(format) {
 /**
  * 构造 ffmpeg 解码参数。targetRate 必须等于渲染层 AudioContext 采样率。
  * DSD：ffmpeg 解出 DSD 字节流（u8，无 dsd2pcm 滤镜），用 highpass 去 DC + 低通 + 重采样降为 PCM。
+ *
+ * seek 必须放在 -i **之前**（输入侧快定位）。放在 -i 之后是「解码丢弃」式定位：
+ * 实测 165MB 的 DSD 跳到 238.9s 要 10580ms 才出第一个 PCM 包（听感是拖进度条后卡住十秒），
+ * 挪到输入侧后 630ms 就出包。
  */
 export function buildDecodeArgs(path, targetRate, { seekSec = 0 } = {}) {
   const ext = (path.split('.').pop() || '').toLowerCase()
@@ -22,8 +26,8 @@ export function buildDecodeArgs(path, targetRate, { seekSec = 0 } = {}) {
   const seek = seekSec > 0 ? ['-ss', String(seekSec)] : []
   return [
     '-v', 'error',
-    '-i', path,
     ...seek,
+    '-i', path,
     '-map', '0:a:0',
     '-af', filters,
     '-ac', '2', // worklet 固定按交错立体声消费

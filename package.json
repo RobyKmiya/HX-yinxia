@@ -13,6 +13,10 @@
     "deploy": "node scripts/deploy-to-appdata.mjs",
     "samples": "node scripts/gen-samples.mjs",
     "smoke": "node scripts/smoke.mjs",
+    "test:migrate": "node scripts/test-migrate.mjs",
+    "test:scanner": "node scripts/test-scanner.mjs",
+    "test:worklet": "node scripts/test-worklet.mjs",
+    "test:decode": "node scripts/test-decode-args.mjs",
     "postinstall": "node scripts/fix-sqlite-prebuild.mjs || node -e \"process.exit(0)\""
   },
   "dependencies": {

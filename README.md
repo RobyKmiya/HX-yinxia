@@ -3,7 +3,6 @@
 蓝白色调的本地音乐管理播放器。设计方案：`D:\DSH\ZCODE\designs-20261120\01-音匣-设计方案.md`
 
 ## 当前状态（2026-11-20）
-
 **M0 ✅ + M1 ✅ + M2 ✅ + M3 ✅ + M4 ✅ 已验收**：
 - M0 曲库底座：SQLite 曲库、扫描器（music-metadata + 文件名兜底 + 乱码修复）、chokidar 实时监视、蓝白 UI
 - M1 播放引擎：**双引擎**（A=Chromium 原生；B=ffmpeg→PCM→AudioWorklet）、格式矩阵 12/12 实播全绿（含 DSD→PCM 滤波链）、无缝衔接、SMTC、托盘+缩略图按钮、播放统计
@@ -12,6 +11,22 @@
 - M4 Mini 悬浮窗+背景：**Mini 悬浮窗**（340×96 控制条 / 64×64 折叠圆环、贴边吸附、双击回主窗、状态实时同步）、**背景切换**（6 蓝白渐变+自定义图片+模糊/暗化/不透明，主↔mini 同步）、桌面歌词**样式可视化编辑器**（实时预览广播）
 - 桌面快捷方式：桌面「音匣 YinXia.lnk」（蓝白音符图标）
 - 冒烟 36 项全绿 + 应用内 E2E 全绿
+
+## 2026-11-20 修 bug 记录（真实 DSD 专辑导入暴露的三处问题）
+
+导入《万能青年旅店 DELUXE DSD REMASTERED》（11 个 5.6MHz DSF）时暴露，均已修复并回归：
+
+1. **元数据整行丢失**（`core/scanner.mjs`）：`music-metadata` v11 的 `common.genre` 是 `string[]`，直接绑 SQLite 抛
+   `SQLite3 can only bind numbers, strings, bigints, buffers, and null`，被 catch 兜成文件名行 →
+   时长/采样率/位深/艺人/专辑/曲号全 NULL（列表显示「—」）。现由 `toScalar()` 统一净化（数组→join、BigInt→Number、对象→null），
+   且解析失败原因写进 ScanReport.errors 不再静默。**影响面不止 DSD：任何多值 genre 的 FLAC/MP3 同样中招。**
+2. **声音碎成「嗡嗡」乱码**（`renderer/audio/engine.ts` RingFeeder）：写入按帧 `count++`、消费按声道 `count--` 两次，
+   缓冲被误判为空 → 实测只输出 50% 帧、1125 个音频块里 563 块被填零。改为按帧对称计数（回归 `npm run test:worklet`）。
+3. **拖进度条卡十秒**（`core/media.mjs`）：`-ss` 写在 `-i` 之后是「解码丢弃」式定位，165MB DSF 跳到 238.9s 首个 PCM 要 10580ms；
+   挪到输入侧后 630ms 出包（包络互相关验证定位偏移 0ms）。
+
+附带：补测到的时长会回写数据库（`lib:duration`）；seek 基点透传给 worklet，位置不再回跳。
+回归：`npm run test:migrate / test:scanner / test:worklet / test:decode` + `npm run smoke`。
 
 ## 运行与安装（本机策略必读）
 

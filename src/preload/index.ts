@@ -13,6 +13,7 @@ contextBridge.exposeInMainWorld('yinxia', {
   rateTrack: (id, rating) => ipcRenderer.invoke('lib:rate', id, rating),
   favTrack: (id, fav) => ipcRenderer.invoke('lib:fav', id, fav),
   getTrack: (id) => ipcRenderer.invoke('lib:get', id),
+  setDuration: (id, dur) => ipcRenderer.invoke('lib:duration', id, dur),
 
   // 播放统计
   playStart: (id) => ipcRenderer.invoke('stats:play-start', id),

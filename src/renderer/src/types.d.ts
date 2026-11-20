@@ -54,6 +54,7 @@ export interface YinxiaBridge {
   rateTrack: (id: number, rating: number) => Promise<TrackRow>
   favTrack: (id: number, fav: boolean) => Promise<TrackRow>
   getTrack: (id: number) => Promise<TrackRow | undefined>
+  setDuration: (id: number, dur: number) => Promise<boolean>
   playStart: (id: number) => Promise<TrackRow | undefined>
   probeDuration: (path: string) => Promise<number | null>
 

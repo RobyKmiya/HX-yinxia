@@ -76,7 +76,9 @@ export async function scanFolders(db, folders, coversDir, onProgress) {
       upsert.run(row)
       existing ? updated++ : added++
     } catch (err) {
-      // 标签解析失败（如小众容器）：仍以文件名兜底入库，时长播放时用 ffmpeg 补测
+      // 标签解析失败（如小众容器）：仍以文件名兜底入库，时长播放时用 ffmpeg 补测。
+      // 这里必须把原因留痕：旧版静默吞掉，导致「元数据全空」半年无人发现。
+      errors.push(`${file}: 标签解析失败已按文件名兜底 — ${err.message}`)
       try {
         const row = buildFallbackRow(file)
         seen.add(file)
@@ -85,7 +87,7 @@ export async function scanFolders(db, folders, coversDir, onProgress) {
         existing ? updated++ : added++
       } catch (err2) {
         failed++
-        errors.push(`${file}: ${err.message}`)
+        errors.push(`${file}: 入库彻底失败 — ${err2.message}`)
       }
     }
   }
@@ -153,6 +155,24 @@ function fixMojibake(s) {
   return s
 }
 
+/**
+ * 把标签值净化为 SQLite 可绑定的标量。
+ * 坑：music-metadata v11 的 common.genre 是 string[]，直接绑会抛
+ * "SQLite3 can only bind numbers, strings, bigints, buffers, and null"，
+ * 而旧代码在 catch 里退化成文件名兜底行，导致该曲目**整条元数据连同
+ * 时长/采样率/位深一起丢失**（真实 DSD 专辑 12 首全中招）。
+ */
+export function toScalar(v) {
+  if (v === null || v === undefined) return null
+  if (typeof v === 'bigint') return Number(v)
+  if (Array.isArray(v)) {
+    const parts = v.map((x) => (x === null || x === undefined ? '' : String(x))).filter(Boolean)
+    return parts.length ? parts.join(', ') : null
+  }
+  if (typeof v === 'object') return null // Date/Buffer/嵌套对象一律不入这些列
+  return v
+}
+
 /** 解析单个音频文件 → tracks 表行参数（含封面提取与文件名兜底） */
 export async function buildTrackRow(file, coversDir) {
   const meta = await parseFile(file, { duration: true })
@@ -203,7 +223,7 @@ export async function buildTrackRow(file, coversDir) {
   }
 
   const stat = statSync(file)
-  return {
+  const row = {
     path: file,
     filesize: stat.size,
     title,
@@ -225,6 +245,9 @@ export async function buildTrackRow(file, coversDir) {
     addedAt: nowIso(),
     modifiedAt: stat.mtime.toISOString()
   }
+  // 兜底净化：任何一个非标量标签都不该拖垮整行（见 toScalar 注释）
+  for (const k of Object.keys(row)) row[k] = toScalar(row[k])
+  return row
 }
 
 /** 解析失败时的文件名兜底行（引擎B 格式播放时补测时长） */

@@ -11,28 +11,36 @@ export function engineForFormat(format: string): 'A' | 'B' {
 }
 
 // AudioWorklet 源码（blob 加载）：交错 f32 环形缓冲 + 卡拉OK级低延迟消费
+// 关键不变量：count 一律按**帧**计。写入 +1/帧，消费 -1/帧。
+// （旧版消费按声道 -2/帧，缓冲会被误判为空 → 实测只输出 50% 帧、一半音频块被填零，
+//   听感就是「嗡嗡的碎声」。改动此处务必用 scripts/test-worklet.mjs 回归。）
 const WORKLET_SRC = `
 class RingFeeder extends AudioWorkletProcessor {
   constructor(){
     super()
-    const cap = 1 << 21
+    const cap = 1 << 21            // 交错样本数（= cap/2 帧，48k 下约 21 秒）
     this.cap = cap
+    this.frameCap = cap >> 1
     this.buf = new Float32Array(cap)
-    this.r = 0; this.w = 0; this.count = 0
+    this.r = 0; this.w = 0; this.count = 0   // count 单位：帧
     this.gain = 1; this.playing = false; this.eof = false
     this.played = 0; this.lastPosPost = 0
     this.port.onmessage = (e) => {
       const d = e.data
       if (d.type === 'pcm') this.write(d.data)
       else if (d.type === 'eof') this.eof = true
-      else if (d.type === 'reset') { this.r = this.w = this.count = 0; this.eof = false; this.played = 0; this.lastPosPost = 0 }
+      else if (d.type === 'reset') {
+        this.r = this.w = this.count = 0; this.eof = false
+        this.played = d.base || 0; this.lastPosPost = this.played
+      }
       else if (d.type === 'gain') this.gain = d.value
       else if (d.type === 'play') this.playing = d.value
     }
   }
   write(f32){
-    const n = f32.length / 2
-    if (this.count + n > this.cap) return
+    const n = f32.length >> 1               // 帧数
+    if (n <= 0) return
+    if (this.count + n > this.frameCap) return  // 真满了才丢，避免读头写头错位
     for (let i = 0; i < n; i++){
       this.buf[this.w] = f32[i * 2]; this.w = (this.w + 1) % this.cap
       this.buf[this.w] = f32[i * 2 + 1]; this.w = (this.w + 1) % this.cap
@@ -44,13 +52,12 @@ class RingFeeder extends AudioWorkletProcessor {
     const frames = out[0].length
     let played = 0
     if (this.playing){
+      const o0 = out[0], o1 = out[1]
       for (let i = 0; i < frames; i++){
         if (this.count === 0) break
-        for (let c = 0; c < 2; c++){
-          out[c][i] = this.buf[this.r] * this.gain
-          this.r = (this.r + 1) % this.cap
-          this.count--
-        }
+        o0[i] = this.buf[this.r] * this.gain; this.r = (this.r + 1) % this.cap
+        o1[i] = this.buf[this.r] * this.gain; this.r = (this.r + 1) % this.cap
+        this.count--
         played++
       }
       this.played += played
@@ -141,7 +148,9 @@ export class PlayerEngine {
 
   private onWorkletMsg(d: any) {
     if (d.type === 'pos') {
-      this.bSamples = Math.max(this.bSamples, d.played)
+      // played 自带 seek 基点且单调递增（reset 时归到 base），直接赋值即可；
+      // 用 max 会让「往回拖进度条」后位置卡住不动。
+      this.bSamples = d.played
     } else if (d.type === 'drained') {
       this.bDrained = true
     }
@@ -251,9 +260,10 @@ export class PlayerEngine {
       force
     })
     if (!res.ok) throw new Error(res.reason || 'decode failed')
-    this.worklet!.port.postMessage({ type: 'reset' })
+    const baseFrames = seekSec > 0 ? Math.round(seekSec * ctx.sampleRate) : 0
+    this.worklet!.port.postMessage({ type: 'reset', base: baseFrames })
     this.worklet!.port.postMessage({ type: 'gain', value: this.gain!.gain.value })
-    this.bSamples = seekSec > 0 ? Math.round(seekSec * ctx.sampleRate) : 0
+    this.bSamples = baseFrames
     this.bDrained = false
     this.worklet!.port.postMessage({ type: 'play', value: true })
     await ctx.resume()

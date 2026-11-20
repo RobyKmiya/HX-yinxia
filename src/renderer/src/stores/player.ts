@@ -109,11 +109,15 @@ export const usePlayerStore = defineStore('player', {
       this.swappedThisTrack = false
       this.preloadedFor = -1
       if (!t.duration) {
-        // 无时长（如 TTA 兜底入库）：播放前用 ffmpeg 补测
+        // 无时长（DSD/TTA 等兜底入库）：播放前用 ffmpeg 补测，并回写数据库
         const d = await window.yinxia.probeDuration(t.path).catch(() => null)
         if (d) {
           this.duration = d
           engine.duration = d
+          t.duration = d
+          const qi = this.queue.findIndex((x) => x.id === t.id)
+          if (qi >= 0) this.queue[qi] = { ...this.queue[qi], duration: d }
+          void window.yinxia.setDuration(t.id, d).catch(() => false)
         }
       }
       try {

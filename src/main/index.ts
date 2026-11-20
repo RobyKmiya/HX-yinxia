@@ -354,6 +354,13 @@ function registerIpc() {
   ipcMain.handle('lib:rate', (_e, id, rating) => { setRating(db, id, rating); return getTrack(db, id) })
   ipcMain.handle('lib:fav', (_e, id, fav) => { setFavorite(db, id, fav); return getTrack(db, id) })
   ipcMain.handle('lib:get', (_e, id) => getTrack(db, id))
+  // 播放前用 ffmpeg 补测到的时长回写，让列表/排序立刻有值（不必等重扫）
+  ipcMain.handle('lib:duration', (_e, id, dur) => {
+    const d = Number(dur)
+    if (!Number.isFinite(d) || d <= 0) return false
+    db.prepare('UPDATE tracks SET duration_s=? WHERE id=?').run(d, id)
+    return true
+  })
 
   ipcMain.handle('stats:play-start', (_e, id) => { recordPlayStart(db, id); return getTrack(db, id) })
   ipcMain.handle('stats:play-end', (_e, id, playedMs, completed) => {
