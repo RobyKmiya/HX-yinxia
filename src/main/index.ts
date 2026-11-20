@@ -44,6 +44,8 @@ import { exportM3U, exportM3UCopy, importM3U } from './core/m3u.mjs'
 import { autoPairLyrics, parseLyricText } from './core/lyrics.mjs'
 import { backupOnce } from './core/backup.mjs'
 import { scanReplayGain } from './core/rg.mjs'
+import { scanDuplicates, resolveDuplicates } from './core/dups.mjs'
+import { aggregateReport } from './core/stats-report.mjs'
 import { FORMATS, formatOf, convertOne, outputPathFor, verifyLossless, fileSize } from './core/convert.mjs'
 import { computePeaks } from './core/waveform.mjs'
 import { decodeRange, exportClip, clipOutputPath, PREVIEW_LIMIT_SEC } from './core/clip.mjs'
@@ -1270,6 +1272,11 @@ function registerIpc() {
     return { ok: true, total: (ids && ids.length) || null }
   })
   ipcMain.handle('rg:cancel', () => { rgScanCancel = true; return true })
+
+  // ---- M6 顺序3：重复检测 / 统计报告 ----
+  ipcMain.handle('dup:scan', () => scanDuplicates(db))
+  ipcMain.handle('dup:resolve', (_e, keepId, removeIds, opts) => resolveDuplicates(db, keepId, removeIds, opts || {}))
+  ipcMain.handle('stats:report', () => aggregateReport(db))
 
   // ---- 托盘 / 任务栏缩略图按钮 ----
   ipcMain.handle('app:set-tray', (_e, dataUrl) => { makeTray(dataUrl); return true })

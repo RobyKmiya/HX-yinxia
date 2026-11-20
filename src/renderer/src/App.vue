@@ -171,8 +171,39 @@ const nav = [
   { key: 'playlist', label: '歌单', icon: '≡' },
   { key: 'convert', label: '转换中心', icon: '⇄' },
   { key: 'clip', label: '剪辑工作台', icon: '✂' },
+  { key: 'stats', label: '统计报告', icon: '📈' },
   { key: 'settings', label: '设置', icon: '⚙' }
 ]
+
+// M6 顺序3：重复检测 + 统计报告
+const dupGroups = ref<any[]>([])
+const dupScanning = ref(false)
+const report = ref<any>(null)
+function dupScanAll() {
+  dupScanning.value = true
+  void window.yinxia.dupScan().then((g) => {
+    dupGroups.value = g
+    dupScanning.value = false
+    store.message = g.length ? '发现 ' + g.length + ' 组疑似重复' : '未发现重复'
+  })
+}
+function dupResolve(g: any) {
+  const removeIds = g.rows.filter((r: any) => r.id !== g.keep).map((r: any) => r.id)
+  if (!removeIds.length) return
+  if (!confirm('保留最佳 1 首，合并评分/收藏/播放数并移除其余 ' + removeIds.length + ' 首？')) return
+  void window.yinxia.dupResolve(g.keep, removeIds, {}).then(() => {
+    dupGroups.value = dupGroups.value.filter((x) => x.gid !== g.gid)
+    void store.load()
+    store.message = '已合并保留最佳'
+  })
+}
+function openStats() {
+  store.context = 'stats'
+  store.clearSelection()
+  void window.yinxia.statsReport().then((r) => {
+    report.value = r
+  })
+}
 
 let searchTimer: ReturnType<typeof setTimeout> | undefined
 function onSearch() {
@@ -196,6 +227,8 @@ function switchNav(item: { key: string; label: string }) {
     store.message = ''
   } else if (item.key === 'clip') {
     store.message = ''
+  } else if (item.key === 'stats') {
+    openStats()
   } else if (item.key === 'settings') {
     store.context = 'settings'
     store.clearSelection()
@@ -516,6 +549,21 @@ watch(activeLyricIdx, (i) => {
           <!-- 设置视图（M4：背景 + 桌面歌词样式） -->
           <div v-if="store.context === 'settings'" class="settings-view">
             <div class="set-block">
+              <div class="set-title">重复歌曲检测（按 标题+艺人+时长±2s 聚类）</div>
+              <div class="slider-row">
+                <button class="btn ghost thin" :disabled="dupScanning" @click="dupScanAll()">{{ dupScanning ? '扫描中…' : '扫描重复' }}</button>
+                <span class="hint">发现重复后可一键「保留最佳并合并」：评分/收藏/播放数自动并入保留行</span>
+              </div>
+              <div v-for="g in dupGroups" :key="g.gid" class="dup-group">
+                <div v-for="r in g.rows" :key="r.id" class="dup-row" :class="{ keep: r.id === g.keep }">
+                  <span class="dup-keep-tag">{{ r.id === g.keep ? '保留' : '移除' }}</span>
+                  <span class="dup-title">{{ r.title }}</span>
+                  <span class="dup-meta">{{ r.path }} · {{ Math.round(r.duration) }}s · ★{{ r.rating / 2 }}</span>
+                </div>
+                <button class="btn primary thin" @click="dupResolve(g)">保留最佳并合并</button>
+              </div>
+            </div>
+            <div class="set-block">
               <div class="set-title">背景</div>
               <div class="grad-row">
                 <div
@@ -598,6 +646,48 @@ watch(activeLyricIdx, (i) => {
               <div class="slider-row">
                 <button class="btn ghost thin" @click="openMini()">{{ miniState.open ? '关闭 Mini 悬浮窗' : '打开 Mini 悬浮窗' }}</button>
                 <span class="hint">340×96 封面控制条 / 64×64 折叠圆环，可拖动、贴边吸附、双击封面回主窗</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- 统计报告视图（M6 顺序3） -->
+          <div v-if="store.context === 'stats'" class="settings-view stats-view">
+            <div class="stat-cards">
+              <div class="stat-card"><div class="stat-num">{{ report?.overview?.tracks }}</div><div class="stat-label">曲目</div></div>
+              <div class="stat-card"><div class="stat-num">{{ report?.overview?.favorites }}</div><div class="stat-label">收藏</div></div>
+              <div class="stat-card"><div class="stat-num">{{ report?.overview?.playTotal }}</div><div class="stat-label">总播放</div></div>
+              <div class="stat-card"><div class="stat-num">{{ report?.overview?.playedHours }}h</div><div class="stat-label">累计收听</div></div>
+              <div class="stat-card"><div class="stat-num">{{ report?.overview?.completedRate }}%</div><div class="stat-label">播完率</div></div>
+              <div class="stat-card"><div class="stat-num">{{ report?.overview?.weekPlays }}</div><div class="stat-label">本周播放</div></div>
+            </div>
+            <div class="stat-grid">
+              <div class="set-block">
+                <div class="set-title">近 12 个月播放</div>
+                <div class="month-bars">
+                  <div v-for="m in report?.monthly" :key="m.ym" class="month-col" :title="m.ym + '：' + m.plays + ' 次'">
+                    <div class="month-bar" :style="{ height: Math.min(100, (m.plays / Math.max(1, Math.max(...(report?.monthly || []).map((x) => x.plays)))) * 100 + '%') }" />
+                    <span class="month-label">{{ m.ym.slice(5) }}</span>
+                  </div>
+                </div>
+              </div>
+              <div class="set-block">
+                <div class="set-title">Top 10 曲目</div>
+                <div v-for="(t, i) in report?.topTracks" :key="t.id" class="top-row">
+                  <span class="top-i">{{ i + 1 }}</span>{{ t.title }} <span class="top-meta">{{ t.artist }} · {{ t.playCount }} 次</span>
+                </div>
+                <div v-if="!report?.topTracks?.length" class="hint">还没有播放记录——听几首再来</div>
+              </div>
+              <div class="set-block">
+                <div class="set-title">常听艺人</div>
+                <div v-for="a in report?.topArtists" :key="a.artist" class="top-row">
+                  {{ a.artist }} <span class="top-meta">{{ a.tracks }} 首 · {{ a.plays }} 次</span>
+                </div>
+                <div v-if="!report?.topArtists?.length" class="hint">暂无数据</div>
+              </div>
+              <div class="set-block">
+                <div class="set-title">评分分布</div>
+                <div v-for="d in report?.ratingDist" :key="d.stars" class="top-row">{{ d.stars }} 星 <span class="top-meta">{{ d.n }} 首</span></div>
+                <div v-if="!report?.ratingDist?.length" class="hint">暂无评分</div>
               </div>
             </div>
           </div>
@@ -780,6 +870,7 @@ watch(activeLyricIdx, (i) => {
           <option v-for="p in store.playlists.filter(x => x.kind === 'manual')" :key="p.id" :value="p.id">{{ p.name }}</option>
         </select>
         <button class="btn ghost thin" @click="rgScanSelected()" :disabled="!!rgProgress">扫RG</button>
+        <button class="btn ghost thin" :disabled="!!rgProgress" @click="rgScanSelected()">扫RG</button>
         <button class="btn ghost thin" @click="store.batchQueue()">＋播放队列</button>
         <button class="btn ghost thin" @click="store.batchRemove(false)">移出曲库</button>
         <button class="btn ghost thin" @click="store.clearSelection()">取消选择</button>

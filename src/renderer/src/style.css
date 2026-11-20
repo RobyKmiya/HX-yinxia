@@ -339,3 +339,33 @@ body {
 }
 .eq-val { font-size: 10px; color: var(--primary-deep); font-weight: 700; }
 .eq-freq { font-size: 10px; color: #8aa3cd; }
+
+/* ---------- M6 顺序3：重复检测 / 统计报告 ---------- */
+.dup-group {
+  background: #fff; border: 1px solid var(--line); border-radius: 12px;
+  padding: 10px 14px; margin-top: 10px;
+}
+.dup-row { display: flex; align-items: center; gap: 8px; padding: 5px 0; font-size: 12px; }
+.dup-row.keep { background: #eaf3ff; border-radius: 8px; padding-left: 8px; }
+.dup-keep-tag {
+  width: 34px; text-align: center; font-size: 10px; font-weight: 700;
+  border-radius: 6px; padding: 2px 0; background: #e3eeff; color: var(--primary-deep);
+}
+.dup-row.keep .dup-keep-tag { background: var(--primary); color: #fff; }
+.dup-title { font-weight: 700; color: var(--primary-deep); }
+.dup-meta { color: #8aa3cd; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; }
+.stat-cards { display: flex; gap: 12px; flex-wrap: wrap; margin-bottom: 14px; }
+.stat-card {
+  flex: 1; min-width: 110px; background: var(--card); border: 1px solid var(--line);
+  border-radius: 14px; padding: 14px; text-align: center; box-shadow: var(--shadow);
+}
+.stat-num { font-size: 24px; font-weight: 800; color: var(--primary); }
+.stat-label { font-size: 11px; color: #8aa3cd; margin-top: 4px; }
+.stat-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+.month-bars { display: flex; align-items: flex-end; gap: 6px; height: 120px; }
+.month-col { flex: 1; display: flex; flex-direction: column; align-items: center; height: 100%; justify-content: flex-end; }
+.month-bar { width: 100%; max-width: 28px; background: var(--grad); border-radius: 4px 4px 0 0; min-height: 2px; }
+.month-label { font-size: 9px; color: #8aa3cd; margin-top: 4px; }
+.top-row { padding: 6px 4px; font-size: 13px; border-bottom: 1px dashed #e7f0fc; color: var(--ink); }
+.top-i { color: var(--primary); font-weight: 800; margin-right: 8px; }
+.top-meta { color: #8aa3cd; font-size: 11px; margin-left: 8px; }

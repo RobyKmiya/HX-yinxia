@@ -118,6 +118,11 @@ export interface YinxiaBridge {
   onRgProgress: (cb: (p: { done: number; total: number; file: string }) => void) => void
   onRgDone: (cb: (r: { done: number; failed: number; cancelled: boolean }) => void) => void
 
+  // M6 顺序3 重复检测 / 统计报告
+  dupScan: () => Promise<{ gid: number; key: string; keep: number; rows: any[] }[]>
+  dupResolve: (keepId: number, removeIds: number[], opts?: { deleteFiles?: boolean; merge?: boolean }) => Promise<{ removed: number; filesDeleted: number; errors: string[] }>
+  statsReport: () => Promise<any>
+
   // M4 Mini 悬浮窗 / 背景
   miniWindowOpen: () => Promise<boolean>
   miniWindowClose: () => Promise<boolean>

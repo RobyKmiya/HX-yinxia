@@ -78,6 +78,11 @@ contextBridge.exposeInMainWorld('yinxia', {
   onRgProgress: (cb) => ipcRenderer.on('rg:progress', (_e, p) => cb(p)),
   onRgDone: (cb) => ipcRenderer.on('rg:done', (_e, r) => cb(r)),
 
+  // M6 顺序3：重复检测 / 统计报告
+  dupScan: () => ipcRenderer.invoke('dup:scan'),
+  dupResolve: (keepId, removeIds, opts) => ipcRenderer.invoke('dup:resolve', keepId, removeIds, opts),
+  statsReport: () => ipcRenderer.invoke('stats:report'),
+
   // M4：Mini 悬浮窗 / 背景
   miniWindowOpen: () => ipcRenderer.invoke('mini:window-open'),
   sendMiniAction: (action) => ipcRenderer.send('mini:action', action),

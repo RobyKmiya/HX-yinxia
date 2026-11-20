@@ -21,7 +21,7 @@ export const SORT_LABELS: Record<SortKey, string> = {
   aff_desc: '最懂我（好感度）'
 }
 
-export type Context = 'library' | 'favorites' | 'playlist' | 'settings'
+export type Context = 'library' | 'favorites' | 'playlist' | 'settings' | 'stats'
 
 interface LibraryState {
   tracks: TrackRow[]
