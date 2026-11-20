@@ -1,12 +1,8 @@
 node_modules/
 out/
+release/
 data/
 .smoke/
 *.log
 .DS_Store
-
-# 构建/打包产物（体积大，可重建，不入仓）
-release/
-dist/
-*.exe
-*.asar
+backup/
