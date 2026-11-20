@@ -42,6 +42,7 @@ import {
 import { batchFavorite, batchRating, removeTracks, statsSummary } from './core/batch.mjs'
 import { exportM3U, exportM3UCopy, importM3U } from './core/m3u.mjs'
 import { autoPairLyrics, parseLyricText } from './core/lyrics.mjs'
+import { backupOnce } from './core/backup.mjs'
 import { FORMATS, formatOf, convertOne, outputPathFor, verifyLossless, fileSize } from './core/convert.mjs'
 import { computePeaks } from './core/waveform.mjs'
 import { decodeRange, exportClip, clipOutputPath, PREVIEW_LIMIT_SEC } from './core/clip.mjs'
@@ -1285,6 +1286,13 @@ if (!gotLock) {
 
   app.whenReady().then(() => {
     bootLog('whenReady: Electron 就绪，初始化数据库')
+    // 用户数据每日自动备份（backup/ 目录，滚动保留 7 份）
+    try {
+      const br = backupOnce(DATA_DIR, join(DATA_DIR, '..', 'backup'))
+      if (br.done) bootLog('backup: 自动备份 ' + br.files + ' 项 → ' + br.dest)
+    } catch (err) {
+      bootLog('backup: 失败 ' + (err && err.message))
+    }
     db = openDb(join(DATA_DIR, 'library'))
     settings = loadSettings(DATA_DIR)
     // 上次退出时没跑完的转换任务：标记中断，避免 UI 一直显示「进行中」
