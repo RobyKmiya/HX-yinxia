@@ -106,6 +106,7 @@ contextBridge.exposeInMainWorld('yinxia', {
   onWaveProgress: (cb) => ipcRenderer.on('wave:progress', (_e, p) => cb(p)),
   clipPreview: (payload) => ipcRenderer.invoke('clip:preview', payload),
   clipExport: (payload) => ipcRenderer.invoke('clip:export', payload),
+  clipTimelineExport: (payload) => ipcRenderer.invoke('clip:timeline-export', payload),
   onClipProgress: (cb) => ipcRenderer.on('clip:progress', (_e, p) => cb(p)),
 
   onScanProgress: (cb) => ipcRenderer.on('scan:progress', (_e, p) => cb(p)),

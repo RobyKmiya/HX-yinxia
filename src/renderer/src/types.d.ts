@@ -184,6 +184,19 @@ export interface YinxiaBridge {
     autoImport?: boolean
   }) => Promise<{ ok: boolean; error?: string; outPath?: string; size?: number; imported?: number }>
   onClipProgress: (cb: (p: { progress: number }) => void) => void
+  clipTimelineExport: (payload: {
+    segments: { path: string; title?: string; start: number; end: number }[]
+    format: string
+    bitrate?: number | null
+    vbr?: boolean
+    bitDepth?: number | null
+    sampleRate?: number | null
+    channels?: number | null
+    fadeIn?: number
+    fadeOut?: number
+    outDir?: string | null
+    autoImport?: boolean
+  }) => Promise<{ ok: boolean; error?: string; outPath?: string; size?: number; imported?: number; duration?: number; segments?: number }>
 }
 
 export interface ConvertFormat {

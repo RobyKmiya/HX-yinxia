@@ -1,11 +1,14 @@
-<!-- 音匣 · 剪辑工作台（M5.2：波形 · 选区 · 试听循环 · 选区导出） -->
+<!-- 音匣 · 剪辑工作台（M5.2：波形 · 选区 · 试听 · 删除选区 · 多段拼接 · 撤销重做） -->
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef } from 'vue'
 import WaveSurfer from 'wavesurfer.js'
 import RegionsPlugin from 'wavesurfer.js/dist/plugins/regions.esm.js'
 import { useLibraryStore } from './stores/library'
 import { usePlayerStore } from './stores/player'
+import { appendSegment, clampTimeline, deleteRange, removeSegment, totalDuration } from '../../shared/timeline.mjs'
 import type { ConvertFormat } from './types'
+
+type Seg = { path: string; title?: string; start: number; end: number }
 
 const store = useLibraryStore()
 const player = usePlayerStore()
@@ -25,9 +28,18 @@ const stat = ref({ points: 0, fetchMs: 0, renderMs: 0, cached: false, duration: 
 const zoomed = ref(false)
 const sel = ref<{ start: number; end: number } | null>(null)
 
+// ---- 编辑轨 + 撤销栈 ----
+const timeline = ref<Seg[]>([])
+const past = ref<Seg[][]>([])
+const future = ref<Seg[][]>([])
+const tlDur = computed(() => totalDuration(timeline.value))
+const canUndo = computed(() => past.value.length > 0)
+const canRedo = computed(() => future.value.length > 0)
+
 // ---- 试听 ----
 const preLoading = ref(false)
 const prePlaying = ref(false)
+const preWhat = ref<'sel' | 'tl'>('sel')
 const loopOn = ref(true)
 let audioCtx: AudioContext | null = null
 let srcNode: AudioBufferSourceNode | null = null
@@ -64,6 +76,72 @@ function applyExportDefaults() {
   expBitrate.value = f.lossy ? f.defaultBitrate ?? f.bitrates[0] ?? null : null
   expBitDepth.value = f.lossy ? null : f.defaultBitDepth ?? f.bitDepths[0] ?? null
   expSampleRate.value = null
+}
+
+// ---- 撤销栈（快照式，简单可靠）----
+function commit(next: Seg[]) {
+  past.value = [...past.value.slice(-49), timeline.value.map((s) => ({ ...s }))]
+  future.value = []
+  timeline.value = next
+}
+
+function undo() {
+  if (!past.value.length) return
+  const prev = past.value[past.value.length - 1]
+  past.value = past.value.slice(0, -1)
+  future.value = [...future.value, timeline.value.map((s) => ({ ...s }))]
+  timeline.value = prev
+  stopPreview()
+}
+
+function redo() {
+  if (!future.value.length) return
+  const next = future.value[future.value.length - 1]
+  future.value = future.value.slice(0, -1)
+  past.value = [...past.value, timeline.value.map((s) => ({ ...s }))]
+  timeline.value = next
+  stopPreview()
+}
+
+function resetTimeline() {
+  if (!track.value) return
+  commit([{ path: track.value.path, title: track.value.title, start: 0, end: stat.value.duration || track.value.duration || 0 }])
+  note.value = '已重置为整首'
+}
+
+function deleteSel() {
+  if (!sel.value || !track.value) {
+    note.value = '先拖一个选区'
+    return
+  }
+  const next = deleteRange(timeline.value, track.value.path, sel.value.start, sel.value.end)
+  const unchanged = next.length === timeline.value.length && next.every((s, i) => s.start === timeline.value[i].start && s.end === timeline.value[i].end)
+  if (unchanged) {
+    note.value = '这一段本来就没内容（可能已经删过了）'
+    return
+  }
+  commit(next)
+  note.value = `已删除 ${selDur.value.toFixed(1)}s，编辑轨剩 ${next.length} 段`
+  stopPreview()
+}
+
+function addSeg() {
+  if (!sel.value || !track.value) {
+    note.value = '先拖一个选区'
+    return
+  }
+  commit(appendSegment(timeline.value, {
+    path: track.value.path,
+    title: track.value.title,
+    start: sel.value.start,
+    end: sel.value.end
+  }))
+  note.value = `已追加为第 ${timeline.value.length} 段（导出时按顺序接起来）`
+}
+
+function dropSeg(i: number) {
+  commit(removeSegment(timeline.value, i))
+  note.value = ''
 }
 
 // ---- 波形 ----
@@ -103,6 +181,10 @@ async function load(t: any) {
     cached: !!r.cached,
     duration: r.duration || 0
   }
+  // 换曲目 → 编辑轨重置为整首，历史清空
+  timeline.value = [{ path: t.path, title: t.title, start: 0, end: r.duration || t.duration || 0 }]
+  past.value = []
+  future.value = []
 
   const t1 = performance.now()
   const rp = RegionsPlugin.create({ dragSelection: true } as any)
@@ -167,7 +249,7 @@ function addRegion() {
   regions.value.addRegion({ start, end: Math.min(dur, start + 10), color: 'rgba(30,111,255,.30)' })
 }
 
-// ---- 试听（AudioBuffer 循环：循环点精确到采样，不重新 seek）----
+// ---- 试听（把片段解进内存再播，循环点精确到采样）----
 function stopPreview() {
   if (playheadTimer) {
     cancelAnimationFrame(playheadTimer)
@@ -213,10 +295,12 @@ function movePlayhead(t: number) {
 }
 
 function tickPlayhead() {
-  if (!audioCtx || !srcNode || !sel.value) return
+  if (!audioCtx || !srcNode) return
   const elapsed = audioCtx.currentTime - previewStart
   const pos = loopOn.value && previewDur > 0 ? elapsed % previewDur : elapsed
-  movePlayhead(sel.value.start + pos)
+  // 选区试听：播放头相对选区起点；编辑轨试听：按缩到 120s 的时间轴映射
+  const base = preWhat.value === 'sel' && sel.value ? sel.value.start : 0
+  movePlayhead(base + pos)
   if (!loopOn.value && elapsed >= previewDur) {
     stopPreview()
     return
@@ -224,51 +308,79 @@ function tickPlayhead() {
   playheadTimer = requestAnimationFrame(tickPlayhead)
 }
 
-async function togglePreview() {
+/** 把若干段解码并拼成一整块交错 f32 */
+async function decodeSegments(segs: Seg[]) {
+  const chunks: Float32Array[] = []
+  let rate = 48000
+  for (const s of segs) {
+    const r = await window.yinxia.clipPreview({ path: s.path, start: s.start, end: s.end, rate: 48000 })
+    if (!r.ok || !r.data) throw new Error(r.error || '解码失败')
+    rate = r.rate || 48000
+    chunks.push(new Float32Array(r.data.buffer, r.data.byteOffset, (r.frames || 0) * 2))
+  }
+  const frames = chunks.reduce((n, c) => n + c.length / 2, 0)
+  return { chunks, frames, rate }
+}
+
+async function playInterleaved(what: 'sel' | 'tl') {
+  const segs: Seg[] =
+    what === 'sel'
+      ? sel.value && track.value
+        ? [{ path: track.value.path, title: track.value.title, start: sel.value.start, end: sel.value.end }]
+        : []
+      : (clampTimeline(timeline.value, 120) as Seg[])
+  if (!segs.length) {
+    note.value = what === 'sel' ? '先拖一个选区' : '编辑轨是空的'
+    return
+  }
+  if (player.playing) await player.toggle()
+  preWhat.value = what
+  preLoading.value = true
+  error.value = ''
+  note.value = ''
+  try {
+    const { chunks, frames, rate } = await decodeSegments(segs)
+    const total = frames / rate
+    if (what === 'tl' && total < tlDur.value - 0.05) {
+      note.value = `编辑轨超过 120s，试听只放前 ${total.toFixed(0)}s`
+    }
+    const ctx = new AudioContext()
+    const buf = ctx.createBuffer(2, frames, rate)
+    const L = buf.getChannelData(0)
+    const R = buf.getChannelData(1)
+    let off = 0
+    for (const c of chunks) {
+      const n = c.length / 2
+      for (let i = 0; i < n; i++) {
+        L[off + i] = c[i * 2]
+        R[off + i] = c[i * 2 + 1]
+      }
+      off += n
+    }
+    const node = ctx.createBufferSource()
+    node.buffer = buf
+    node.loop = loopOn.value
+    node.connect(ctx.destination)
+    node.start()
+    audioCtx = ctx
+    srcNode = node
+    previewDur = buf.duration
+    previewStart = ctx.currentTime
+    prePlaying.value = true
+    tickPlayhead()
+  } catch (e: any) {
+    error.value = String(e?.message || e)
+  } finally {
+    preLoading.value = false
+  }
+}
+
+function togglePreview(what: 'sel' | 'tl') {
   if (prePlaying.value || preLoading.value) {
     stopPreview()
     return
   }
-  if (!sel.value || !track.value) {
-    note.value = '先在波形上拖一个选区'
-    return
-  }
-  // 主播放器还在响就先停，别两路声音叠一起
-  if (player.playing) await player.toggle()
-  error.value = ''
-  note.value = ''
-  preLoading.value = true
-  const r = await window.yinxia
-    .clipPreview({ path: track.value.path, start: sel.value.start, end: sel.value.end, rate: 48000 })
-    .catch((e) => ({ ok: false, error: String(e?.message || e) }) as any)
-  preLoading.value = false
-  if (!r.ok || !r.data) {
-    error.value = r.error || '选区解码失败'
-    return
-  }
-  if (r.duration && r.duration < selDur.value - 0.05) {
-    note.value = `选区超过 ${r.limit}s 上限，已按前 ${r.duration.toFixed(0)}s 试听`
-  }
-  const ctx = new AudioContext()
-  const buf = ctx.createBuffer(2, r.frames, r.rate)
-  const inter = new Float32Array(r.data.buffer, r.data.byteOffset, r.frames * 2)
-  const L = buf.getChannelData(0)
-  const R = buf.getChannelData(1)
-  for (let i = 0; i < r.frames; i++) {
-    L[i] = inter[i * 2]
-    R[i] = inter[i * 2 + 1]
-  }
-  const node = ctx.createBufferSource()
-  node.buffer = buf
-  node.loop = loopOn.value
-  node.connect(ctx.destination)
-  node.start()
-  audioCtx = ctx
-  srcNode = node
-  previewDur = buf.duration
-  previewStart = ctx.currentTime
-  prePlaying.value = true
-  tickPlayhead()
+  void playInterleaved(what)
 }
 
 function toggleLoop() {
@@ -277,7 +389,38 @@ function toggleLoop() {
 }
 
 // ---- 导出 ----
-async function doExport() {
+function reportExport(r: any) {
+  const nm = (r.outPath || '').split(/[\\/]/).pop()
+  const seg = r.segments ? ` · ${r.segments} 段 / ${(r.duration || 0).toFixed(1)}s` : ''
+  expResult.value = `已导出 ${nm} · ${((r.size || 0) / 1024).toFixed(0)}KB${seg}${r.imported ? ` · 已入库 ${r.imported} 首` : ''}`
+  if (r.imported) void store.load()
+}
+
+async function doExportTimeline() {
+  if (!timeline.value.length || exporting.value) return
+  exporting.value = true
+  expProgress.value = 0
+  expResult.value = ''
+  note.value = ''
+  const r = await window.yinxia.clipTimelineExport({
+    segments: timeline.value.map((s) => ({ path: s.path, title: s.title, start: s.start, end: s.end })),
+    format: expFormat.value,
+    bitrate: expBitrate.value,
+    bitDepth: expBitDepth.value,
+    sampleRate: expSampleRate.value,
+    fadeIn: fadeIn.value,
+    fadeOut: fadeOut.value,
+    autoImport: autoImport.value
+  })
+  exporting.value = false
+  if (!r.ok) {
+    error.value = r.error || '导出失败'
+    return
+  }
+  reportExport(r)
+}
+
+async function doExportSel() {
   if (!sel.value || !track.value || exporting.value) return
   if (selDur.value < 0.05) {
     note.value = '选区太短'
@@ -304,9 +447,7 @@ async function doExport() {
     error.value = r.error || '导出失败'
     return
   }
-  const nm = (r.outPath || '').split(/[\\/]/).pop()
-  expResult.value = `已导出 ${nm} · ${((r.size || 0) / 1024).toFixed(0)}KB${r.imported ? ` · 已入库 ${r.imported} 首` : ''}`
-  if (r.imported) void store.load()
+  reportExport(r)
 }
 
 onMounted(async () => {
@@ -320,9 +461,7 @@ onMounted(async () => {
   window.yinxia.onClipProgress((p) => (expProgress.value = p.progress))
 })
 
-onBeforeUnmount(() => {
-  destroy()
-})
+onBeforeUnmount(destroy)
 
 const candidates = computed(() => {
   const list = store.selectedRows.length ? store.selectedRows : store.rows
@@ -335,7 +474,7 @@ const candidates = computed(() => {
     <div class="cl-head">
       <div>
         <div class="cl-title">剪辑工作台</div>
-        <div class="cl-sub">波形选区 · 试听循环 · 选区导出（多段拼接与删除选区在下个版本）</div>
+        <div class="cl-sub">波形选区 · 试听 · 删除选区 · 多段拼接 · 撤销重做</div>
       </div>
       <div class="cl-badge">M5.2</div>
     </div>
@@ -377,21 +516,48 @@ const candidates = computed(() => {
       </div>
     </div>
 
+    <!-- 编辑轨 -->
+    <div class="cl-card cl-tl">
+      <div class="cl-tl-head">
+        <span class="cl-card-title" style="margin: 0">编辑轨</span>
+        <span class="cl-tl-sum">{{ timeline.length }} 段 · 共 {{ fmtTime(tlDur) }}</span>
+        <span class="cl-spacer" />
+        <button class="btn ghost thin" :disabled="!sel" @click="addSeg">加为片段</button>
+        <button class="btn ghost thin" :disabled="!sel" @click="deleteSel">删除选区</button>
+        <button class="btn ghost thin" :disabled="!canUndo" @click="undo">↶ 撤销</button>
+        <button class="btn ghost thin" :disabled="!canRedo" @click="redo">↷ 重做</button>
+        <button class="btn ghost thin" @click="resetTimeline">重置</button>
+      </div>
+      <div class="cl-segs">
+        <div v-for="(s, i) in timeline" :key="i" class="cl-seg">
+          <span class="cl-seg-idx">{{ i + 1 }}</span>
+          <span class="cl-seg-name">{{ s.title || s.path.split(/[\\/]/).pop() }}</span>
+          <span class="cl-seg-time">{{ fmtTime(s.start) }}–{{ fmtTime(s.end) }}</span>
+          <span class="cl-seg-dur">{{ (s.end - s.start).toFixed(1) }}s</span>
+          <span class="cl-seg-x" @click="dropSeg(i)">✕</span>
+        </div>
+        <div v-if="!timeline.length" class="cl-empty">编辑轨空了（都删掉了）——点「重置」恢复整首</div>
+      </div>
+    </div>
+
     <div class="cl-ops">
       <div class="cl-card">
-        <div class="cl-card-title">试听选区</div>
+        <div class="cl-card-title">试听</div>
         <div class="cl-op-row">
-          <button class="btn" :disabled="!sel || preLoading" @click="togglePreview">
-            {{ preLoading ? '解码中…' : prePlaying ? '停止' : '播放选区' }}
+          <button class="btn" :disabled="!sel || preLoading" @click="togglePreview('sel')">
+            {{ preLoading && preWhat === 'sel' ? '解码中…' : prePlaying && preWhat === 'sel' ? '停止' : '试听选区' }}
+          </button>
+          <button class="btn ghost" :disabled="!timeline.length || preLoading" @click="togglePreview('tl')">
+            {{ preLoading && preWhat === 'tl' ? '解码中…' : prePlaying && preWhat === 'tl' ? '停止' : '试听编辑轨' }}
           </button>
           <label class="cl-check"><input type="checkbox" :checked="loopOn" @change="toggleLoop" /> 循环</label>
         </div>
-        <div class="cl-hint">把选区整段解到内存再循环，循环点精确到采样（不重新 seek，所以没有缝）。</div>
-        <div class="cl-hint dim">选区上限 120 秒，超过按前 120 秒试听。</div>
+        <div class="cl-hint">整段解进内存再循环，循环点精确到采样；编辑轨试听会先把各段拼好再放。</div>
+        <div class="cl-hint dim">单次试听上限 120 秒。</div>
       </div>
 
       <div class="cl-card">
-        <div class="cl-card-title">导出选区</div>
+        <div class="cl-card-title">导出</div>
         <div class="cl-op-row">
           <span class="cl-label">格式</span>
           <select class="cl-select sm" v-model="expFormat" @change="applyExportDefaults">
@@ -416,11 +582,14 @@ const candidates = computed(() => {
           <label class="cl-check" style="margin-left: 10px"><input type="checkbox" v-model="autoImport" /> 导出后入库</label>
         </div>
         <div class="cl-op-row">
-          <button class="btn" :disabled="!sel || exporting" @click="doExport">
+          <button class="btn" :disabled="!sel || exporting" @click="doExportSel">
             {{ exporting ? `导出中 ${Math.round(expProgress * 100)}%` : `导出选区${sel ? '（' + selDur.toFixed(1) + 's）' : ''}` }}
           </button>
-          <span class="cl-hint">命名：原曲名_剪辑n.{{ fmt?.ext }}</span>
+          <button class="btn ghost" :disabled="!timeline.length || exporting" @click="doExportTimeline">
+            {{ exporting ? '导出中…' : `导出编辑轨（${timeline.length} 段 / ${(tlDur / 60).toFixed(1)} 分）` }}
+          </button>
         </div>
+        <div class="cl-hint">命名：单段 <b>原曲名_剪辑n</b>，多段 <b>原曲名_拼接n</b>（原曲名取第一段）。</div>
         <div v-if="exporting" class="cl-bar"><div class="cl-bar-fill" :style="{ width: Math.round(expProgress * 100) + '%' }" /></div>
         <div v-if="expResult" class="cl-ok">{{ expResult }}</div>
       </div>
@@ -446,16 +615,9 @@ const candidates = computed(() => {
 .cl-spacer { flex: 1; }
 .cl-wave-wrap { position: relative; background: #f7fbff; border: 1px solid var(--line); border-radius: 10px; padding: 6px; min-height: 162px; }
 .cl-wave { min-height: 150px; }
-/* wavesurfer v8 把波形和选区画在 shadow DOM 里，外部选择器进不去，只能用 ::part 上样式。
-   选区默认只有填充色，压不住波形条 → 加左右描边，一眼能看出边界。 */
-.cl-wave::part(region) {
-  box-shadow: inset 2px 0 0 #1e6fff, inset -2px 0 0 #1e6fff;
-}
-.cl-wave::part(region-handle) {
-  width: 9px;
-  background: rgba(30, 111, 255, 0.55);
-  border-radius: 2px;
-}
+/* wavesurfer v8 把波形和选区画在 shadow DOM 里，外部选择器进不去，只能用 ::part 上样式 */
+.cl-wave::part(region) { box-shadow: inset 2px 0 0 #1e6fff, inset -2px 0 0 #1e6fff; }
+.cl-wave::part(region-handle) { width: 9px; background: rgba(30, 111, 255, 0.55); border-radius: 2px; }
 .cl-overlay { position: absolute; inset: 6px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; background: rgba(247,251,255,.88); border-radius: 8px; }
 .cl-spinner { width: 26px; height: 26px; border: 3px solid #d6e6ff; border-top-color: var(--primary); border-radius: 50%; animation: spin .9s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
@@ -465,7 +627,19 @@ const candidates = computed(() => {
 .cl-stats { display: flex; gap: 18px; font-size: 11.5px; color: #5b7bb0; padding: 9px 2px 2px; flex-wrap: wrap; }
 .cl-stats b { color: var(--primary-deep); }
 .cl-stats .dim { color: #9aabc7; }
-.cl-ops { display: grid; grid-template-columns: 1fr 1.45fr; gap: 14px; margin-top: 14px; }
+.cl-tl { margin-top: 14px; }
+.cl-tl-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 10px; }
+.cl-tl-sum { font-size: 11.5px; color: #7e93b8; }
+.cl-segs { display: flex; gap: 8px; flex-wrap: wrap; }
+.cl-seg { display: flex; align-items: center; gap: 8px; background: #f2f7ff; border: 1px solid var(--line); border-radius: 9px; padding: 5px 9px; font-size: 11.5px; color: var(--ink); }
+.cl-seg-idx { width: 17px; height: 17px; border-radius: 50%; background: var(--grad); color: #fff; font-size: 10px; display: flex; align-items: center; justify-content: center; font-weight: 700; }
+.cl-seg-name { max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cl-seg-time { color: #7e93b8; }
+.cl-seg-dur { color: var(--primary-deep); font-weight: 600; }
+.cl-seg-x { color: #9aabc7; cursor: pointer; }
+.cl-seg-x:hover { color: #e2604a; }
+.cl-empty { font-size: 12px; color: #9aabc7; padding: 4px 0; }
+.cl-ops { display: grid; grid-template-columns: 1fr 1.5fr; gap: 14px; margin-top: 14px; }
 .cl-op-row { display: flex; align-items: center; gap: 8px; margin-bottom: 9px; flex-wrap: wrap; }
 .cl-num { width: 56px; font-size: 12px; padding: 4px 6px; border-radius: 7px; border: 1px solid var(--line); background: #fbfdff; color: var(--ink); }
 .cl-check { display: flex; align-items: center; gap: 5px; font-size: 12px; color: var(--ink); cursor: pointer; }

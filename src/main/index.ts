@@ -45,6 +45,7 @@ import { autoPairLyrics, parseLyricText } from './core/lyrics.mjs'
 import { FORMATS, formatOf, convertOne, outputPathFor, verifyLossless, fileSize } from './core/convert.mjs'
 import { computePeaks } from './core/waveform.mjs'
 import { decodeRange, exportClip, clipOutputPath, PREVIEW_LIMIT_SEC } from './core/clip.mjs'
+import { exportTimeline } from './core/timeline-export.mjs'
 import { parseFile as parseAudioMeta } from 'music-metadata'
 
 // 启动取证日志（无论从 shell/资源管理器/快捷方式启动都可查）
@@ -929,6 +930,69 @@ function registerIpc() {
       }
     }
     return { ok: true, outPath: output, size: r.size, imported }
+  })
+
+  // ---- M5.2 编辑轨：多段拼接导出 ----
+  ipcMain.handle('clip:timeline-export', async (e, payload) => {
+    const p = payload || {}
+    const segments = (Array.isArray(p.segments) ? p.segments : []).map((s: any) => ({
+      path: String(s.path || ''),
+      title: String(s.title || ''),
+      start: Number(s.start) || 0,
+      end: Number(s.end) || 0
+    }))
+    if (!segments.length) return { ok: false, error: '编辑轨是空的' }
+    for (const s of segments) {
+      if (!existsSync(s.path)) return { ok: false, error: '片段源文件不存在：' + s.path.split(/[\\/]/).pop() }
+    }
+    const base = segments[0].path
+    const tag = segments.length > 1 ? '拼接' : '剪辑'
+    const output = clipOutputPath(base, String(p.format || 'mp3'), p.outDir || null, { tag })
+    const send = (ch: string, d: any) => {
+      if (!e.sender.isDestroyed()) e.sender.send(ch, d)
+    }
+    let lastEmit = 0
+    const r = await exportTimeline(
+      ffmpegPath(),
+      {
+        segments,
+        output,
+        format: String(p.format || 'mp3'),
+        bitrate: p.bitrate ?? null,
+        vbr: !!p.vbr,
+        bitDepth: p.bitDepth ?? null,
+        sampleRate: p.sampleRate ?? null,
+        channels: p.channels ?? null,
+        fadeIn: p.fadeIn ?? 0,
+        fadeOut: p.fadeOut ?? 0
+      },
+      {
+        onProgress: (v) => {
+          const now = Date.now()
+          if (now - lastEmit > 120 || v >= 1) {
+            lastEmit = now
+            send('clip:progress', { progress: v })
+          }
+        }
+      }
+    )
+    if (!r.ok) {
+      bootLog(`clip: 编辑轨导出失败 — ${r.error}`)
+      return { ok: false, error: r.error }
+    }
+    bootLog(`clip: 编辑轨导出完成 ${output.split(/[\\/]/).pop()} ${r.segments}段 ${r.duration.toFixed(1)}s`)
+    let imported = 0
+    if (p.autoImport) {
+      try {
+        const dir = output.replace(/[\\/][^\\/]+$/, '')
+        const rep = await scanFolders(db, [dir], COVERS_DIR, () => {})
+        imported = rep.added || 0
+        send('library:event', { type: 'scan', file: output })
+      } catch (err) {
+        bootLog('clip: 自动入库失败 ' + (err as Error).message)
+      }
+    }
+    return { ok: true, outPath: output, size: r.size, imported, duration: r.duration, segments: r.segments }
   })
 
   // ---- M2：视图 / 歌单 / 批量 / M3U8 ----

@@ -2,7 +2,8 @@
 // 用法：node scripts/test-clip.mjs
 import { existsSync, mkdtempSync, rmSync, statSync } from 'node:fs'
 import { parseFile } from 'music-metadata'
-import { buildClipArgs, clipOutputPath, decodeRange, exportClip, PREVIEW_LIMIT_SEC } from '../src/main/core/clip.mjs'
+import { join } from 'node:path'
+import { buildClipArgs, clipOutputPath, decodeRange, exportClip, exportTimeline, buildTimelineArgs, deleteRange, appendSegment, removeSegment, totalDuration, PREVIEW_LIMIT_SEC } from '../src/main/core/clip.mjs'
 
 const ok = (c, m) => {
   console.log(c ? 'PASS' : 'FAIL', m)
@@ -98,3 +99,105 @@ if (existsSync(FF) && existsSync(DSD)) {
 }
 
 console.log(process.exitCode ? 'CLIP REGRESSION FAIL' : 'CLIP REGRESSION PASS')
+
+// ---- 5. 编辑轨：纯函数 ----
+{
+  const seg = (a, b, p = 'A') => ({ path: p, start: a, end: b })
+  const base = [seg(0, 117)]
+
+  const mid = deleteRange(base, 'A', 30, 40)
+  ok(mid.length === 2 && mid[0].end === 30 && mid[1].start === 40, `挖中间 → ${JSON.stringify(mid.map(x => [x.start, x.end]))}`)
+  const head = deleteRange(base, 'A', 0, 10)
+  ok(head.length === 1 && head[0].start === 10, '挖开头')
+  const tail = deleteRange(base, 'A', 110, 117)
+  ok(tail.length === 1 && tail[0].end === 110, '挖结尾')
+  const all = deleteRange(base, 'A', 0, 117)
+  ok(all.length === 0, '整段挖空')
+  const cross = deleteRange([seg(0, 50), seg(60, 100)], 'A', 40, 70)
+  ok(cross.length === 2 && cross[0].end === 40 && cross[1].start === 70, '跨段切穿')
+  const foreign = deleteRange([seg(0, 100, 'A'), seg(0, 100, 'B')], 'A', 10, 20)
+  ok(foreign.length === 3 && foreign.filter(x => x.path === 'B').length === 1 && foreign.find(x => x.path === 'B').end === 100, '只切同源，别的曲目片段原样保留')
+  const tiny = deleteRange([seg(0, 10)], 'A', 9.995, 10)
+  ok(tiny.length === 1 && Math.abs(tiny[0].end - 10) < 0.02, '碎片阈值生效')
+
+  ok(Math.abs(totalDuration([seg(0, 10), seg(20, 25)]) - 15) < 1e-9, '总时长 = 各段之和')
+  const app = appendSegment([seg(0, 10)], seg(20, 30, 'B'))
+  ok(app.length === 2 && app[1].path === 'B', '追加片段')
+  ok(appendSegment([], seg(5, 5))?.length === 0, '零长片段不入轨')
+  ok(removeSegment([seg(0, 10), seg(20, 30)], 0).length === 1, '移除片段')
+}
+
+// ---- 6. 编辑轨：参数与真拼接 ----
+if (existsSync(FF) && existsSync(DSD)) {
+  const TTA = 'D:/DSH/yinxia/.smoke/samples-m1/音匣M1试音团 - 潮汐线.tta'
+  {
+    const args = buildTimelineArgs({
+      segments: [{ path: 'a.dsf', start: 10, end: 12 }, { path: 'b.tta', start: 1, end: 3 }],
+      output: 'o.flac', format: 'flac', bitDepth: 24, sampleRate: 48000, fadeIn: 0.5, fadeOut: 0.5
+    })
+    const fc = args[args.indexOf('-filter_complex') + 1]
+    ok((args.join(' ').match(/-i /g) || []).length === 2, '每段一个输入')
+    ok(/concat=n=2:v=0:a=1/.test(fc), 'concat n=2')
+    ok(/aresample=48000/.test(fc) && /aformat=sample_fmts=fltp:channel_layouts=stereo/.test(fc), '每段统一采样格式（跨格式拼接的前提）')
+    ok(/afade=t=in/.test(fc) && /afade=t=out/.test(fc), '淡化挂在 concat 之后（作用于整体）')
+  }
+
+  if (existsSync(OUT)) rmSync(OUT, { recursive: true, force: true })
+  const dir = mkdtempSync(OUT)
+
+  // 拼接顺序验证：两段差别明显的位置，靠波形相关性判断有没有拼错顺序
+  const segA = { path: DSD, start: 10, end: 14 }
+  const segB = { path: DSD, start: 100, end: 104 }
+  const outPath = clipOutputPath(DSD, 'flac', dir, { existCheck: () => false })
+  const prog = []
+  const r = await exportTimeline(FF, {
+    segments: [segA, segB], output: outPath, format: 'flac', bitDepth: 24, sampleRate: 48000
+  }, { onProgress: (p) => prog.push(p) })
+  ok(r.ok, `拼接导出成功${r.ok ? '' : '：' + r.error}`)
+  if (r.ok) {
+    const m = await parseFile(outPath, { duration: true })
+    ok(Math.abs(m.format.duration - 8) < 0.2, `拼接时长 ${m.format.duration.toFixed(2)}s（应 8）`)
+    ok(prog.length > 0 && prog[prog.length - 1] === 1, `进度上报 ${prog.length} 次`)
+
+    const mono = async (file, start, dur) => {
+      const d = await decodeRange(FF, file, { start, end: start + dur, rate: 8000 })
+      const f = new Float32Array(d.data.buffer, d.data.byteOffset, d.frames * 2)
+      const out = new Float32Array(d.frames)
+      for (let i = 0; i < d.frames; i++) out[i] = (f[i * 2] + f[i * 2 + 1]) / 2
+      return out
+    }
+    const corr = (x, y) => {
+      const n = Math.min(x.length, y.length)
+      let mx = 0, my = 0
+      for (let i = 0; i < n; i++) { mx += x[i]; my += y[i] }
+      mx /= n; my /= n
+      let sx = 0, sy = 0, sxy = 0
+      for (let i = 0; i < n; i++) { const a = x[i] - mx, b = y[i] - my; sx += a * a; sy += b * b; sxy += a * b }
+      return sxy / Math.sqrt(sx * sy || 1)
+    }
+    const outHead = await mono(outPath, 0, 3.5)
+    const outTail = await mono(outPath, 4, 3.5)
+    const srcA = await mono(DSD, 10, 3.5)
+    const srcB = await mono(DSD, 100, 3.5)
+    const c1 = corr(outHead, srcA)
+    const c2 = corr(outTail, srcB)
+    ok(c1 > 0.95, `前半段与源[10s]相关 ${c1.toFixed(3)}（顺序对）`)
+    ok(c2 > 0.95, `后半段与源[100s]相关 ${c2.toFixed(3)}（顺序对）`)
+  }
+
+  // 跨格式拼接：DSD(2.8MHz) + TTA(44.1k) 必须被 aresample 统一，否则 concat 报错
+  if (existsSync(TTA)) {
+    const mixed = join(dir, 'mixed.flac')
+    const r2 = await exportTimeline(FF, {
+      segments: [{ path: DSD, start: 20, end: 22 }, { path: TTA, start: 0, end: 3 }],
+      output: mixed, format: 'flac', bitDepth: 16, sampleRate: 44100
+    }, {})
+    ok(r2.ok, `跨格式拼接成功${r2.ok ? '' : '：' + r2.error}`)
+    if (r2.ok) {
+      const m2 = await parseFile(mixed, { duration: true })
+      ok(Math.abs(m2.format.duration - 5) < 0.25, `跨格式时长 ${m2.format.duration.toFixed(2)}s（应 5）`)
+      ok(m2.format.sampleRate === 44100, `统一到 ${m2.format.sampleRate}Hz`)
+    }
+  }
+  rmSync(dir, { recursive: true, force: true })
+}

@@ -60,16 +60,16 @@ export function decodeRange(ffmpegPath, file, { start, end, rate = 48000 } = {})
  */
 import { existsSync as exists } from 'node:fs'
 import { basename, dirname, extname, join } from 'node:path'
-export function clipOutputPath(input, format, outDir, { existCheck = exists } = {}) {
+export function clipOutputPath(input, format, outDir, { existCheck = exists, tag = '剪辑' } = {}) {
   const fmt = formatOf(format)
   if (!fmt) throw new Error(`不支持的目标格式：${format}`)
   const stem = basename(input, extname(input))
   const dir = outDir || dirname(input)
   for (let n = 1; n <= 999; n++) {
-    const p = join(dir, `${stem}_剪辑${n}.${fmt.ext}`)
+    const p = join(dir, `${stem}_${tag}${n}.${fmt.ext}`)
     if (!existCheck(p)) return p
   }
-  return join(dir, `${stem}_剪辑${Date.now()}.${fmt.ext}`)
+  return join(dir, `${stem}_${tag}${Date.now()}.${fmt.ext}`)
 }
 
 /**
@@ -126,8 +126,7 @@ export function buildClipArgs(o) {
 }
 
 /** 跑一次选区导出，进度按 durationSec 归一 */
-export function exportClip(ffmpegPath, opts, { onProgress, onSpawn } = {}) {
-  return new Promise((resolve) => {
+export function exportClip(ffmpegPath, opts, { onProgress, onSpawn } = {}) {  return new Promise((resolve) => {
     if (!ffmpegPath || !existsSync(ffmpegPath)) return resolve({ ok: false, error: 'ffmpeg 不存在' })
     if (!existsSync(opts.input)) return resolve({ ok: false, error: '源文件不存在' })
     const args = buildClipArgs(opts)
@@ -156,3 +155,8 @@ export function exportClip(ffmpegPath, opts, { onProgress, onSpawn } = {}) {
     })
   })
 }
+
+// 编辑轨（多段拼接）：纯函数放在 src/shared/timeline.mjs，主进程与渲染层共用同一份算法；
+// ffmpeg 拼接参数在 timeline-export.mjs。这里只做统一出口，保持对外 API 不变。
+export { totalDuration, deleteRange, appendSegment, removeSegment, clampTimeline } from "../../shared/timeline.mjs"
+export { buildTimelineArgs, exportTimeline } from "./timeline-export.mjs"
