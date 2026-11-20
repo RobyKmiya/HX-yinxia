@@ -22,7 +22,10 @@ contextBridge.exposeInMainWorld('yinxia', {
 
   // 引擎B 解码
   decode: (payload) => ipcRenderer.invoke('player:decode', payload),
+  preroll: (payload) => ipcRenderer.invoke('player:preroll', payload),
+  onGapless: (cb) => ipcRenderer.on('player:gapless', (_e, p) => cb(p)),
   stopDecode: () => ipcRenderer.send('player:stop-decode'),
+  ack: (frames) => ipcRenderer.send('player:ack', frames),
   onPcm: (cb) => ipcRenderer.on('player:pcm', (_e, chunk) => cb(chunk)),
   onDecodeEnd: (cb) => ipcRenderer.on('player:decode-end', (_e, info) => cb(info)),
 

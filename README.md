@@ -28,6 +28,24 @@
 附带：补测到的时长会回写数据库（`lib:duration`）；seek 基点透传给 worklet，位置不再回跳。
 回归：`npm run test:migrate / test:scanner / test:worklet / test:decode` + `npm run smoke`。
 
+## 2026-11-20 第二轮：引擎B 只能播 21 秒（已修）
+
+接「连播无缝 + 起播提速」时挖出来的更底层问题：
+
+- **背压缺失（致命）**：ffmpeg 解 DSD 能跑到 20~30 倍速。117 秒的歌 4.5 秒就解完，
+  而 worklet 环形缓冲只有 21 秒容量，`write()` 满了就静默丢帧 → **每首歌只响约 21 秒**。
+  修法：`startDecodePump` 暴露 `proc`（原来只返回 `kill`，所以所有 pause 都是空操作），
+  渲染层每 4096 帧回 `player:ack(已播帧数)`，主进程按「下发量 − 已播量」在高水位
+  3MB/min 水位 768KB 之间 pause/resume ffmpeg。
+- **引擎B 无缝接缝**：当前曲目剩余 ≤6 秒时主进程预解码下一首攒在内存（6MB 上限，满了压 stdout），
+  当前解码流结束时把攒下的 PCM 续进同一个环形缓冲，渲染层收不到 `decode-end` 就没有空档。
+  元数据切换按「缓冲里还剩多少秒」延后通知（实测延后 5182ms），避免标题先变、耳朵里还是上一首。
+- **探针只在从头播时收窄**：`-probesize 64k` 在 seek 时会让 DSF 定位失败（实测跳到越界位置直接 EOF），
+  因此 seek 一律用默认探针。
+
+实测：117 秒 DSF 连续播 45 秒仍 1:1 无截断；跳 112 秒后接缝，`狗尿馆 1:56` → 下一首 `0:00` 同步切换；
+启动无 ffmpeg 泄漏（常驻 1 个被背压压住的解码泵）。
+
 ## 运行与安装（本机策略必读）
 
 **本机拦截未签名 exe**：Electron 从 `D:\DSH\yinxia` 等工程路径无法启动（段错误）。放行位是 `C:\Users\Administrator\AppData\Local\<应用名>\`（与画匣/影匣同款布局）。因此：

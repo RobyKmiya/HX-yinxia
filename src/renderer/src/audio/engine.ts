@@ -106,9 +106,19 @@ export class PlayerEngine {
   engine: 'A' | 'B' = 'A'
   playing = false
   duration = 0
+  /** 引擎B 无缝接缝后要减掉的位置基点（秒）：环形缓冲是连续的，不重置，
+   *  所以用基点把「新曲目的 0 秒」对齐到接缝处，UI 才不会显示成上一首的进度。 */
+  private posOffset = 0
   onTick: (pos: number, dur: number) => void = () => {}
   onEnded: (completed: boolean) => void = () => {}
   onEngineChange: (mode: 'A' | 'B') => void = () => {}
+  /** 引擎B 无缝接缝发生时回调（已在播下一首，只需更新元数据，别碰 worklet） */
+  onGapless: (path: string) => void = () => {}
+
+  /** 渲染层音频上下文采样率（预解码必须与之一致） */
+  get sampleRate(): number {
+    return this.ctx?.sampleRate || 48000
+  }
 
   private ensureCtx(): AudioContext {
     if (!this.ctx) {
@@ -141,6 +151,14 @@ export class PlayerEngine {
               this.worklet?.port.postMessage({ type: 'eof' })
             }
           })
+          // 无缝接缝：主进程已把下一首的 PCM 续进同一个环形缓冲
+          window.yinxia.onGapless((p) => {
+            if (!p || !p.path) return
+            this.posOffset = this.ctx ? this.bSamples / this.ctx.sampleRate : 0
+            this.bDrained = false
+            this.currentPath = p.path
+            this.onGapless(p.path)
+          })
         })
     }
     return this.ctx
@@ -151,6 +169,8 @@ export class PlayerEngine {
       // played 自带 seek 基点且单调递增（reset 时归到 base），直接赋值即可；
       // 用 max 会让「往回拖进度条」后位置卡住不动。
       this.bSamples = d.played
+      // 回报已播帧数 → 主进程据此给 ffmpeg 背压（否则它 20 倍速灌爆环形缓冲）
+      window.yinxia.ack?.(d.played)
     } else if (d.type === 'drained') {
       this.bDrained = true
     }
@@ -199,7 +219,7 @@ export class PlayerEngine {
 
   get position(): number {
     if (this.engine === 'A' && this._elActive) return this._elActive.currentTime
-    if (this.engine === 'B' && this.ctx) return this.bSamples / this.ctx.sampleRate
+    if (this.engine === 'B' && this.ctx) return Math.max(0, this.bSamples / this.ctx.sampleRate - this.posOffset)
     return 0
   }
 
@@ -207,6 +227,7 @@ export class PlayerEngine {
     this.currentPath = track.path
     this.duration = track.duration || 0
     this.aFallbackTried = false
+    this.posOffset = 0
     const want = engineForFormat(track.format)
     this.stopAll()
     if (want === 'A') {
@@ -252,6 +273,7 @@ export class PlayerEngine {
     this.engine = 'B'
     this.onEngineChange('B')
     this.pendingBSeek = seekSec
+    this.posOffset = 0
     const res = await window.yinxia.decode({
       path,
       format: path.split('.').pop() || '',

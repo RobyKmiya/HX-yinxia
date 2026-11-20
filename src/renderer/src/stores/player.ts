@@ -50,7 +50,8 @@ export const usePlayerStore = defineStore('player', {
     queueOpen: false,
     playStartedAt: 0,
     swappedThisTrack: false,
-    preloadedFor: -1
+    preloadedFor: -1,
+    prerolledFor: -1
   }),
   actions: {
     init() {
@@ -74,6 +75,26 @@ export const usePlayerStore = defineStore('player', {
       }
       engine.onEngineChange = (m) => {
         this.engine = m
+      }
+      // 引擎B 无缝接缝：音频已经在播下一首了，这里只更新元数据，绝不碰 worklet
+      engine.onGapless = (path) => {
+        const qi = this.queue.findIndex((x) => x.path === path)
+        if (qi < 0) return
+        const next = this.queue[qi]
+        if (this.current) {
+          void window.yinxia.playEnd(this.current.id, Math.round(this.duration * 1000), true)
+        }
+        this.index = qi
+        this.current = next
+        this.duration = next.duration || 0
+        engine.duration = this.duration
+        this.position = 0
+        this.playStartedAt = Date.now()
+        this.prerolledFor = -1
+        this.swappedThisTrack = true
+        void window.yinxia.playStart(next.id)
+        this.updateMediaSession(next)
+        window.yinxia.sendLyricTrack({ trackId: next.id, title: next.title, artist: next.artist || '' })
       }
       engine.setVolume(this.volume)
       window.yinxia.onTrayAction((a) => {
@@ -108,6 +129,7 @@ export const usePlayerStore = defineStore('player', {
       this.position = seekSec
       this.swappedThisTrack = false
       this.preloadedFor = -1
+      this.prerolledFor = -1
       if (!t.duration) {
         // 无时长（DSD/TTA 等兜底入库）：播放前用 ffmpeg 补测，并回写数据库
         const d = await window.yinxia.probeDuration(t.path).catch(() => null)
@@ -198,6 +220,7 @@ export const usePlayerStore = defineStore('player', {
 
     seekTo(sec: number) {
       this.position = sec
+      this.prerolledFor = -1 // seek 会重启解码泵，旧预解码作废
       engine.seek(sec)
     },
 
@@ -224,12 +247,28 @@ export const usePlayerStore = defineStore('player', {
       } catch {}
     },
 
-    /** 引擎A 无缝衔接：提前预载，边界处换元素 */
+    /** 无缝衔接：引擎A 预载+换元素；引擎B 预解码+主进程接缝 */
     tryGapless() {
-      if (this.engine !== 'A' || !this.duration || !this.playing) return
-      if (this.mode === 'one') return
-      const remaining = this.duration - this.position
+      if (!this.duration || !this.playing) return
       const n = this.queue.length
+      const remaining = this.duration - this.position
+
+      // 引擎B：提前 6 秒让主进程把下一首解出来攒着，接缝由主进程在解码结束时完成
+      if (this.engine === 'B') {
+        if (remaining > 6 || remaining <= 0.15) return
+        if (this.mode === 'random' || this.mode === 'smart') return // 目标不确定，不预解码
+        if (n < 1) return
+        const nextIdx = this.mode === 'one' ? this.index : (this.index + 1) % n
+        const next = this.queue[nextIdx]
+        if (!next || engineForFormat(next.format) !== 'B') return
+        if (this.prerolledFor === next.id) return
+        this.prerolledFor = next.id
+        void window.yinxia.preroll({ path: next.path, sampleRate: engine.sampleRate })
+        return
+      }
+
+      if (this.engine !== 'A') return
+      if (this.mode === 'one') return
       if (n < 2 || remaining > 5) return
       const nextIdx =
         this.mode === 'random' || this.mode === 'smart'

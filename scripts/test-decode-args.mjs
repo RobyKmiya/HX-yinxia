@@ -43,4 +43,26 @@ if (existsSync(REAL) && existsSync(FF)) {
   console.log('SKIP probeDuration 实测（文件或 ffmpeg 不在）')
 }
 
+// startDecodePump 必须把 proc 交出来，否则主进程无法 pause/resume 做背压（曾因此静默失效）
+import { startDecodePump } from '../src/main/core/media.mjs'
+const SAMPLE = 'D:/DSH/yinxia/.smoke/samples-m1/音匣M1试音团 - 潮汐线.tta'
+if (existsSync(FF) && existsSync(SAMPLE)) {
+  let got = 0
+  const pump = startDecodePump(FF, SAMPLE, 48000, (c) => (got += c.length), () => {}, { seekSec: 0 })
+  await new Promise((r) => setTimeout(r, 700))
+  const proc = pump.proc
+  ok(!!proc && typeof proc.stdout?.pause === 'function', 'startDecodePump 暴露 proc.stdout（背压前提）')
+  if (proc) {
+    proc.stdout.pause()
+    const before = got
+    await new Promise((r) => setTimeout(r, 300))
+    const after = got
+    proc.stdout.resume()
+    ok(after - before < 200000, `pause 生效：暂停 300ms 内仅多收 ${after - before}B（否则会灌爆环形缓冲）`)
+  }
+  pump.kill()
+} else {
+  console.log('SKIP startDecodePump 实测（样本或 ffmpeg 不在）')
+}
+
 console.log(process.exitCode ? 'DECODE-ARGS FAIL' : 'DECODE-ARGS PASS')

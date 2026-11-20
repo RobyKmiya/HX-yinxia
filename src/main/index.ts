@@ -83,8 +83,9 @@ let db = null
 let settings = null
 let scanning = false
 let tray = null
-let decodePump = null // 当前引擎B解码泵 { kill }
 let decodeToken = 0 // 防止旧泵消息串扰
+let liveFeed: FeedSlot | null = null // 正在推流给渲染层的解码槽
+let preFeed: FeedSlot | null = null // 预解码好的下一首（等接缝）
 let miniDragStart = null // mini 手动拖动起点 {x,y}
 const miniSnapEnabled = true
 
@@ -277,10 +278,55 @@ async function scanAllFolders() {
   }
 }
 
+/**
+ * 引擎B 无缝衔接：预解码槽。
+ *
+ * 思路与引擎A 的「预载下一个 <audio>」一致——当前曲目快播完时，主进程提前把下一首
+ * 的 ffmpeg 解出来，先攒在内存里（攒满就 pause 子进程 stdout 让 ffmpeg 自己阻塞），
+ * 等当前曲目的解码流自然结束时，把攒下的 PCM 直接续进同一个环形缓冲，
+ * 渲染层监听不到 decode-end，也就没有 0.6~1s 的空档。
+ */
+type FeedSlot = {
+  path: string
+  rate: number
+  pump: { kill: () => void; proc?: any }
+  chunks: Buffer[]
+  bytes: number
+  streaming: boolean
+  ended: boolean
+  /** 背压记账：已下发给渲染层的字节，与渲染层回报的已播帧数比较 */
+  sentBytes: number
+  ackedBase: number
+  pausedForBackpressure: boolean
+  endInfo?: { code: number; stderr?: string }
+  dropLogged?: boolean
+  firstLogged?: boolean
+  send: (channel: string, payload: any) => void
+}
+
+const PREROLL_MAX_BYTES = 6 * 1024 * 1024 // ≈15 秒 48k 立体声 f32
+// 背压水位（字节）：ffmpeg 解 DSD 能跑到 20~30 倍速，不加背压会把 21 秒的环形缓冲灌爆，
+// write() 直接丢帧 → 117 秒的歌只响 21 秒。高水位约 8 秒音频，低水位约 2 秒。
+const PACE_HIGH = 3 * 1024 * 1024
+const PACE_LOW = 768 * 1024
+let lastAckFrames = 0
+let gaplessTimer: NodeJS.Timeout | null = null
+
+function killSlot(slot: FeedSlot | null) {
+  if (!slot) return
+  try {
+    slot.pump.kill()
+  } catch {}
+}
+
 function stopDecode() {
-  if (decodePump) {
-    decodePump.kill()
-    decodePump = null
+  killSlot(liveFeed)
+  killSlot(preFeed)
+  liveFeed = null
+  preFeed = null
+  if (gaplessTimer) {
+    clearTimeout(gaplessTimer)
+    gaplessTimer = null
   }
   decodeToken++
 }
@@ -369,30 +415,133 @@ function registerIpc() {
   })
 
   // ---- 引擎B（ffmpeg→PCM）----
+  /** 起一个解码槽：流式（立即推给渲染层）或预解码（先攒着） */
+  function startFeed(
+    slot: Omit<FeedSlot, 'chunks' | 'bytes' | 'ended'>,
+    file: string,
+    rate: number,
+    seekSec: number
+  ): FeedSlot {
+    const s: FeedSlot = { ...slot, rate, chunks: [], bytes: 0, ended: false, sentBytes: 0, ackedBase: Math.round(seekSec * rate), pausedForBackpressure: false }
+    s.pump = startDecodePump(
+      ffmpegPath()!,
+      file,
+      rate,
+      (chunk) => {
+        // 身份校验：槽已被替换/停止就丢弃
+        if (s !== liveFeed && s !== preFeed) {
+          if (!s.dropLogged) {
+            s.dropLogged = true
+            bootLog(`feed: 丢弃 ${file}（槽已失效 live=${!!liveFeed} pre=${!!preFeed}）`)
+          }
+          return
+        }
+        if (s.streaming) {
+          s.send('player:pcm', chunk)
+          s.sentBytes += chunk.length
+          // 背压：下发量超过「已播量 + 高水位」就压住 ffmpeg，等渲染层 ack 再放行
+          const playedBytes = Math.max(0, lastAckFrames - s.ackedBase) * 8
+          if (!s.pausedForBackpressure && s.sentBytes - playedBytes > PACE_HIGH) {
+            s.pausedForBackpressure = true
+            s.pump.proc?.stdout?.pause()
+          }
+          return
+        }
+        s.chunks.push(chunk)
+        s.bytes += chunk.length
+        // 攒满就压住 ffmpeg（stdout 反压），避免预解码吃掉几百 MB 内存
+        if (s.bytes >= PREROLL_MAX_BYTES) s.pump.proc?.stdout?.pause()
+      },
+      (info) => {
+        bootLog(`feed: 结束 ${file.split(/[\\/]/).pop()} code=${info.code}${info.stderr ? ' err=' + String(info.stderr).slice(0, 140) : ''} live=${s === liveFeed} pre=${s === preFeed}`)
+        if (s !== liveFeed && s !== preFeed) return
+        s.ended = true
+        s.endInfo = info
+        if (s === preFeed) return // 预解码结束：静候接缝，别惊动渲染层
+        // 当前曲目解完：若下一首已预解码就绪 → 接缝，渲染层收不到 decode-end
+        if (info.code === 0 && preFeed && !preFeed.streaming) {
+          const next = preFeed
+          preFeed = null
+          next.streaming = true
+          next.ackedBase = lastAckFrames // 接缝处重新对齐已播基点
+          next.pausedForBackpressure = false
+          for (const c of next.chunks) next.send('player:pcm', c)
+          next.chunks = []
+          next.bytes = 0
+          next.pump.proc?.stdout?.resume?.()
+          liveFeed = next
+          // 缓冲里还压着上一首的尾巴（背压水位≈数秒），元数据切换要按「还能播多久」延后，
+          // 否则标题先变、耳朵里还是上一首。
+          const pendingBytes = Math.max(0, s.sentBytes - Math.max(0, lastAckFrames - s.ackedBase) * 8)
+          const delayMs = Math.min(15000, Math.round((pendingBytes / 8 / (s.rate || 48000)) * 1000))
+          bootLog(`gapless: 接缝 ${next.path.split(/[\\/]/).pop()}（元数据延后 ${delayMs}ms）`)
+          if (gaplessTimer) clearTimeout(gaplessTimer)
+          gaplessTimer = setTimeout(() => {
+            gaplessTimer = null
+            next.send('player:gapless', { path: next.path })
+          }, Math.max(0, delayMs))
+          // 下一首若已整首解完（短曲/预解码跑到底），补一个结束信号，否则永远等不到结束
+          if (next.ended) next.send('player:decode-end', next.endInfo)
+          return
+        }
+        if (s === liveFeed) liveFeed = null
+        s.send('player:decode-end', info)
+      },
+      { seekSec }
+    )
+    return s
+  }
+
   ipcMain.handle('player:decode', (e, payload) => {
     const { path: file, format, sampleRate, seekSec, force } = payload || {}
     stopDecode()
-    const token = decodeToken
     const ff = ffmpegPath()
     if (!ff) return { ok: false, reason: 'no-ffmpeg' }
     if (!force && !needsEngineB(format)) return { ok: false, reason: 'not-engine-b-format' }
-    decodePump = startDecodePump(
-      ff, file, sampleRate || 48000,
-      (chunk) => {
-        if (token !== decodeToken) return
-        if (!e.sender.isDestroyed()) e.sender.send('player:pcm', chunk)
-      },
-      (info) => {
-        if (token !== decodeToken) return
-        decodePump = null
-        if (!e.sender.isDestroyed()) e.sender.send('player:decode-end', info)
-      },
-      { seekSec: seekSec || 0 }
+    liveFeed = startFeed(
+      { path: file, rate: sampleRate || 48000, pump: { kill() {} }, streaming: true, send: (ch, p) => !e.sender.isDestroyed() && e.sender.send(ch, p) },
+      file,
+      sampleRate || 48000,
+      seekSec || 0
     )
     bootLog(`decode: 引擎B启动 ${file} seek=${seekSec || 0} rate=${sampleRate}`)
     return { ok: true, engine: 'B' }
   })
+
+  /** 预解码下一首（不推流，先攒着）；同一首重复请求直接复用 */
+  ipcMain.handle('player:preroll', (e, payload) => {
+    const { path: file, sampleRate } = payload || {}
+    if (!file) return { ok: false, reason: 'no-path' }
+    if (preFeed && preFeed.path === file) return { ok: true, reused: true }
+    killSlot(preFeed)
+    preFeed = null
+    const ff = ffmpegPath()
+    if (!ff) return { ok: false, reason: 'no-ffmpeg' }
+    preFeed = startFeed(
+      { path: file, rate: sampleRate || 48000, pump: { kill() {} }, streaming: false, send: (ch, p) => !e.sender.isDestroyed() && e.sender.send(ch, p) },
+      file,
+      sampleRate || 48000,
+      0
+    )
+    bootLog(`preroll: 预解码 ${file}`)
+    return { ok: true }
+  })
   ipcMain.on('player:stop-decode', () => stopDecode())
+
+  /** 渲染层回报「已播帧数」，用于给 ffmpeg 放行（背压） */
+  ipcMain.on('player:ack', (_e, frames) => {
+    const f = Number(frames)
+    if (!Number.isFinite(f) || f <= 0) return
+    lastAckFrames = f
+    const s = liveFeed
+    if (s && s.pausedForBackpressure) {
+      const playedBytes = Math.max(0, lastAckFrames - s.ackedBase) * 8
+      if (s.sentBytes - playedBytes < PACE_LOW) {
+        s.pausedForBackpressure = false
+        s.pump.proc?.stdout?.resume?.()
+      }
+    }
+  })
 
   // ---- M2：视图 / 歌单 / 批量 / M3U8 ----
   ipcMain.handle('views:list', () => listViews(db))

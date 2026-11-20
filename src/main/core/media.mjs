@@ -24,8 +24,15 @@ export function buildDecodeArgs(path, targetRate, { seekSec = 0 } = {}) {
     ? `highpass=f=20,lowpass=f=22000,aresample=${targetRate}:first_pts=0`
     : `aresample=${targetRate}:first_pts=0`
   const seek = seekSec > 0 ? ['-ss', String(seekSec)] : []
+  // 探针收窄只用在「从头播」的情况：实测 165MB 的 DSF 首包 1069ms → 425ms，
+  // 且按 wav/flac/wv/m4a/wma/aiff/ogg/opus/tta/mp3/dsf 逐格式比对，
+  // 解码结果 RMS 与字节数与默认完全一致。
+  // ⚠️ seek 时**不能**收窄：DSF 需要索引才能定位，64k 探针下跳到 238.9s 会直接 EOF（0 字节）。
+  const probe =
+    seekSec > 0 ? [] : ['-probesize', '65536', '-analyzeduration', '0']
   return [
     '-v', 'error',
+    ...probe,
     ...seek,
     '-i', path,
     '-map', '0:a:0',
@@ -40,12 +47,13 @@ export function buildDecodeArgs(path, targetRate, { seekSec = 0 } = {}) {
 /**
  * 启动解码泵。onChunk(Buffer) 回调（不要保存引用，用完即弃）；
  * onEnd({code, stderr}) 在 ffmpeg 退出时回调。
- * 返回 { kill(), proc }。
+ * 返回 { kill(), proc }：proc 必须暴露出去——调用方要靠 proc.stdout.pause()/resume()
+ * 做背压（ffmpeg 解 DSD 能跑 20~30 倍速，不压住会把渲染层环形缓冲灌爆）。
  */
 export function startDecodePump(ffmpegPath, path, targetRate, onChunk, onEnd, { seekSec = 0 } = {}) {
   if (!existsSync(ffmpegPath)) {
     onEnd?.({ code: -1, stderr: 'ffmpeg.exe 不存在' })
-    return { kill() {} }
+    return { kill() {}, proc: null }
   }
   const proc = spawn(ffmpegPath, buildDecodeArgs(path, targetRate, { seekSec }), {
     windowsHide: true,
@@ -66,7 +74,8 @@ export function startDecodePump(ffmpegPath, path, targetRate, onChunk, onEnd, { 
       try {
         proc.kill()
       } catch {}
-    }
+    },
+    proc
   }
 }
 

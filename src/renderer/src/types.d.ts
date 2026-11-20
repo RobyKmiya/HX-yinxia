@@ -57,6 +57,9 @@ export interface YinxiaBridge {
   setDuration: (id: number, dur: number) => Promise<boolean>
   playStart: (id: number) => Promise<TrackRow | undefined>
   probeDuration: (path: string) => Promise<number | null>
+  preroll: (payload: { path: string; sampleRate: number }) => Promise<{ ok: boolean; reason?: string; reused?: boolean }>
+  ack: (frames: number) => void
+  onGapless: (cb: (p: { path: string }) => void) => void
 
   // M2 视图 / 歌单 / 批量
   listViews: () => Promise<{ id: number; name: string; sort: any; filter: any }[]>
