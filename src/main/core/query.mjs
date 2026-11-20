@@ -45,7 +45,7 @@ export function queryTracks(db, q = {}) {
   const rows = db.prepare(
     `SELECT id, path, title, artist, album, format, duration_s AS duration,
             rating, favorite, play_count AS playCount, last_played_at AS lastPlayedAt,
-            sample_rate AS sampleRate, bit_depth AS bitDepth,
+            sample_rate AS sampleRate, bit_depth AS bitDepth, replay_gain AS replayGain, replay_gain AS replayGain,
             cover_path AS cover, added_at AS addedAt, missing
      FROM tracks ${whereSql}
      ORDER BY ${sort} LIMIT ${limit} OFFSET ${offset}`

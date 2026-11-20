@@ -72,6 +72,12 @@ contextBridge.exposeInMainWorld('yinxia', {
   onLyricWindowState: (cb) => ipcRenderer.on('lyric:window-state', (_e, s) => cb(s)),
   onLyricPaired: (cb) => ipcRenderer.on('lyric:paired', (_e, r) => cb(r)),
 
+  // M6：ReplayGain
+  rgScan: (ids) => ipcRenderer.invoke('rg:scan', ids),
+  rgCancel: () => ipcRenderer.invoke('rg:cancel'),
+  onRgProgress: (cb) => ipcRenderer.on('rg:progress', (_e, p) => cb(p)),
+  onRgDone: (cb) => ipcRenderer.on('rg:done', (_e, r) => cb(r)),
+
   // M4：Mini 悬浮窗 / 背景
   miniWindowOpen: () => ipcRenderer.invoke('mini:window-open'),
   sendMiniAction: (action) => ipcRenderer.send('mini:action', action),

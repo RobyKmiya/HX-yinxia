@@ -112,6 +112,12 @@ export interface YinxiaBridge {
   onLyricWindowState: (cb: (s: { open: boolean; locked: boolean }) => void) => void
   onLyricPaired: (cb: (r: { paired: number; embedded: number; skipped: number }) => void) => void
 
+  // M6 ReplayGain
+  rgScan: (ids: number[] | null) => Promise<{ ok: boolean; reason?: string; total?: number | null }>
+  rgCancel: () => Promise<boolean>
+  onRgProgress: (cb: (p: { done: number; total: number; file: string }) => void) => void
+  onRgDone: (cb: (r: { done: number; failed: number; cancelled: boolean }) => void) => void
+
   // M4 Mini 悬浮窗 / 背景
   miniWindowOpen: () => Promise<boolean>
   miniWindowClose: () => Promise<boolean>

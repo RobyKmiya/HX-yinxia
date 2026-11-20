@@ -322,3 +322,20 @@ body {
 ::-webkit-scrollbar-thumb { background: #c4d9f7; border-radius: 5px; }
 ::-webkit-scrollbar-thumb:hover { background: var(--light-blue); }
 ::-webkit-scrollbar-track { background: transparent; }
+
+/* ---------- M6：均衡器 / ReplayGain ---------- */
+.eq-toggle { display: flex; align-items: center; gap: 6px; cursor: pointer; font-size: 12px; }
+.eq-toggle input { accent-color: var(--primary); }
+.eq-bands {
+  display: flex; gap: 6px; justify-content: space-between;
+  margin-top: 12px; padding: 0 4px;
+}
+.eq-bands.off { opacity: .4; pointer-events: none; }
+.eq-band { display: flex; flex-direction: column; align-items: center; gap: 4px; flex: 1; }
+.eq-slider {
+  writing-mode: vertical-lr; direction: rtl;
+  width: 6px; height: 110px; accent-color: var(--primary);
+  background: #eef5ff; border-radius: 3px;
+}
+.eq-val { font-size: 10px; color: var(--primary-deep); font-weight: 700; }
+.eq-freq { font-size: 10px; color: #8aa3cd; }

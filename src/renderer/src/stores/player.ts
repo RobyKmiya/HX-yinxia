@@ -122,6 +122,15 @@ export const usePlayerStore = defineStore('player', {
     },
 
     /** 把播放态推给桌面歌词/迷你窗（10Hz 节流后调用） */
+    /** 应用 EQ / ReplayGain（启动 + 设置变更 + 切曲时调用） */
+    applyAudioSettings() {
+      const s = (window as any).__yinxiaSettings
+      if (!s) return
+      engine.setEQ(s.eq?.enabled ? s.eq.bands : new Array(10).fill(0))
+      const rg = s.replayGain || {}
+      const cur = this.current
+      engine.setReplayGain(!!rg.enabled, cur?.replayGain ?? 0, rg.preampDb || 0)
+    },
     pushStatus(t: TrackRow, pos: number) {
       window.yinxia.sendLyricSync({ trackId: t.id, timeMs: Math.round(pos * 1000), playing: this.playing })
       window.yinxia.sendMiniState({

@@ -112,6 +112,59 @@ function openMini() {
   else void window.yinxia.miniWindowOpen()
 }
 
+// ---- M6 EQ / ReplayGain ----
+const eq = ref({ enabled: false, preset: '默认', bands: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0] as number[] })
+const rg = ref({ enabled: false, preampDb: 0 })
+const rgProgress = ref<{ done: number; total: number; file: string } | null>(null)
+const EQ_PRESETS: Record<string, number[]> = {
+  默认: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+  流行: [1, 2, 3, 1, -1, -1, 0, 1, 2, 2],
+  摇滚: [3, 2, -1, -2, -1, 1, 2, 3, 3, 2],
+  古典: [2, 1, 0, 0, 0, 0, -1, -1, 0, 2],
+  爵士: [2, 1, 1, 0, 0, 0, 0, 1, 2, 2],
+  人声: [-1, -2, -2, -1, 1, 2, 3, 2, 1, 0],
+  低音增强: [5, 4, 2, 0, 0, 0, 0, 0, 1, 1],
+  高音增强: [0, 0, 0, 0, 0, 1, 2, 3, 4, 4],
+  电子: [3, 2, 0, -1, 0, 1, 1, 0, 2, 3]
+}
+async function syncSettingsToStores() {
+  const s = await window.yinxia.getSettings()
+  ;(window as any).__yinxiaSettings = s
+  if (s.eq) eq.value = { ...s.eq }
+  if (s.replayGain) rg.value = { ...s.replayGain }
+  player.applyAudioSettings()
+}
+async function eqSet(patch: Record<string, any>) {
+  eq.value = { ...eq.value, ...patch }
+  const s = await window.yinxia.saveSettings({ eq: { ...eq.value } })
+  ;(window as any).__yinxiaSettings = s
+  player.applyAudioSettings()
+}
+function eqPreset(name: string) {
+  const bands = EQ_PRESETS[name] || EQ_PRESETS['默认']
+  void eqSet({ preset: name, enabled: true, bands: [...bands] })
+}
+function bandInput(i: number, v: number) {
+  const bands = [...eq.value.bands]
+  bands[i] = v
+  void eqSet({ bands, preset: '自定义', enabled: true })
+}
+async function rgSet(patch: Record<string, any>) {
+  rg.value = { ...rg.value, ...patch }
+  const s = await window.yinxia.saveSettings({ replayGain: { ...rg.value } })
+  ;(window as any).__yinxiaSettings = s
+  player.applyAudioSettings()
+}
+function rgScanAll() {
+  rgProgress.value = { done: 0, total: 0, file: '' }
+  void window.yinxia.rgScan(null)
+}
+function rgScanSelected() {
+  if (!store.selected.length) return
+  rgProgress.value = { done: 0, total: store.selected.length, file: '' }
+  void window.yinxia.rgScan([...store.selected])
+}
+
 const nav = [
   { key: 'library', label: '曲库', icon: '♫' },
   { key: 'favorite', label: '收藏', icon: '♥' },
@@ -326,6 +379,19 @@ onMounted(() => {
   window.yinxia.getSettings().then((s) => {
     if (s.background) bg.value = { ...bg.value, ...s.background }
     if (s.lyricStyle) styleDraft.value = { ...styleDraft.value, ...s.lyricStyle }
+    ;(window as any).__yinxiaSettings = s
+    if (s.eq) eq.value = { ...s.eq }
+    if (s.replayGain) rg.value = { ...s.replayGain }
+    player.applyAudioSettings()
+  })
+  void syncSettingsToStores()
+  window.yinxia.onRgProgress((p) => {
+    rgProgress.value = p
+  })
+  window.yinxia.onRgDone((r) => {
+    rgProgress.value = null
+    store.message = 'ReplayGain 扫描完成：成功 ' + r.done + ' · 失败 ' + r.failed + (r.cancelled ? '（已取消）' : '')
+    void store.load()
   })
   window.yinxia.setTray(makeIcon('♪'))
   window.yinxia.setThumbar({
@@ -492,6 +558,39 @@ watch(activeLyricIdx, (i) => {
                 <input type="range" min="0" max="60" :value="styleDraft.bgOpacity" @input="styleDraft.bgOpacity = Number(($event.target as HTMLInputElement).value); pushStyle()" />
                 <span>屏幕高度 {{ styleDraft.posY }}%</span>
                 <input type="range" min="10" max="95" :value="styleDraft.posY" @input="styleDraft.posY = Number(($event.target as HTMLInputElement).value); pushStyle()" />
+              </div>
+            </div>
+            <div class="set-block">
+              <div class="set-title">均衡器（10 段，31Hz~16kHz）</div>
+              <div class="slider-row">
+                <label class="eq-toggle"><input type="checkbox" :checked="eq.enabled" @change="eqSet({ enabled: ($event.target as HTMLInputElement).checked })" /> 启用</label>
+                <select class="sel thin" :value="eq.preset" @change="eqPreset(($event.target as HTMLSelectElement).value)">
+                  <option v-for="(b, name) in EQ_PRESETS" :key="name" :value="name">{{ name }}</option>
+                  <option v-if="eq.preset === '自定义'" value="自定义">自定义</option>
+                </select>
+                <button class="btn ghost thin" @click="eqPreset('默认')">重置</button>
+              </div>
+              <div class="eq-bands" :class="{ off: !eq.enabled }">
+                <div v-for="(v, i) in eq.bands" :key="i" class="eq-band">
+                  <span class="eq-val">{{ (v > 0 ? '+' : '') + v }}dB</span>
+                  <input type="range" min="-12" max="12" step="1" :value="v" class="eq-slider"
+                    :disabled="!eq.enabled"
+                    @input="bandInput(i, Number(($event.target as HTMLInputElement).value))" />
+                  <span class="eq-freq">{{ [31,62,125,250,500,'1k','2k','4k','8k','16k'][i] }}</span>
+                </div>
+              </div>
+            </div>
+            <div class="set-block">
+              <div class="set-title">ReplayGain（响度均衡）</div>
+              <div class="slider-row">
+                <label class="eq-toggle"><input type="checkbox" :checked="rg.enabled" @change="rgSet({ enabled: ($event.target as HTMLInputElement).checked })" /> 启用（按曲目增益拉齐响度）</label>
+                <span>预放大 {{ rg.preampDb }}dB</span>
+                <input type="range" min="-12" max="12" step="0.5" :value="rg.preampDb" @input="rgSet({ preampDb: Number(($event.target as HTMLInputElement).value) })" />
+              </div>
+              <div class="slider-row">
+                <button class="btn ghost thin" :disabled="!!rgProgress" @click="rgScanAll()">{{ rgProgress ? '扫描中…' : '扫描全库' }}</button>
+                <span v-if="rgProgress" class="hint">{{ rgProgress.done }}/{{ rgProgress.total || '…' }} {{ rgProgress.file }}</span>
+                <span v-else class="hint">目标 -18 LUFS；扫描后按曲目自动应用（切曲即生效）</span>
               </div>
             </div>
             <div class="set-block">
@@ -680,6 +779,7 @@ watch(activeLyricIdx, (i) => {
           <option value="" disabled selected>＋歌单…</option>
           <option v-for="p in store.playlists.filter(x => x.kind === 'manual')" :key="p.id" :value="p.id">{{ p.name }}</option>
         </select>
+        <button class="btn ghost thin" @click="rgScanSelected()" :disabled="!!rgProgress">扫RG</button>
         <button class="btn ghost thin" @click="store.batchQueue()">＋播放队列</button>
         <button class="btn ghost thin" @click="store.batchRemove(false)">移出曲库</button>
         <button class="btn ghost thin" @click="store.clearSelection()">取消选择</button>

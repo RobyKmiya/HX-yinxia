@@ -99,6 +99,13 @@ function fileUrl(path: string) {
 export class PlayerEngine {
   private ctx: AudioContext | null = null
   private gain: GainNode | null = null
+  private eqInput: GainNode | null = null
+  private eqFilters: BiquadFilterNode[] = []
+  private rgGain: GainNode | null = null
+  private eqBands: number[] = new Array(10).fill(0)
+  private rgEnabled = false
+  private rgDb = 0
+  private rgPreamp = 0
   private worklet: AudioWorkletNode | null = null
   private workletReady: Promise<void> | null = null
   private bSamples = 0
@@ -144,6 +151,25 @@ export class PlayerEngine {
       this.ctx = new AudioContext()
       this.gain = this.ctx.createGain()
       this.gain.connect(this.ctx.destination)
+      // 声音链：源 → eqInput → EQ×10 → rgGain(ReplayGain) → gain(音量) → 出口
+      this.eqInput = this.ctx.createGain()
+      this.rgGain = this.ctx.createGain()
+      this.rgGain.connect(this.gain)
+      const freqs = [31, 62, 125, 250, 500, 1000, 2000, 4000, 8000, 16000]
+      this.eqFilters = freqs.map((f, i) => {
+        const biq = this.ctx!.createBiquadFilter()
+        biq.type = i === 0 ? 'lowshelf' : i === freqs.length - 1 ? 'highshelf' : 'peaking'
+        biq.frequency.value = f
+        biq.Q.value = 1.1
+        biq.gain.value = this.eqBands[i] || 0
+        return biq
+      })
+      let prev: AudioNode = this.eqInput
+      for (const b of this.eqFilters) {
+        prev.connect(b)
+        prev = b
+      }
+      prev.connect(this.rgGain)
     }
     if (!this.workletReady) {
       const blob = new Blob([WORKLET_SRC], { type: 'application/javascript' })
@@ -152,7 +178,7 @@ export class PlayerEngine {
         .then(() => {
           this.worklet = new AudioWorkletNode(this.ctx!, 'ring-feeder', { outputChannelCount: [2] })
           this.worklet.port.onmessage = (e) => this.onWorkletMsg(e.data)
-          this.worklet.connect(this.gain!)
+          this.worklet.connect(this.eqInput!)
           // 引擎B PCM 流：IPC chunk → Float32 → worklet（buffer 转移，零拷贝）
           window.yinxia.onPcm((chunk) => {
             if (!this.worklet) return
@@ -243,7 +269,7 @@ export class PlayerEngine {
     const a = new Audio()
     a.preload = 'auto'
     const src = this.ensureCtx().createMediaElementSource(a)
-    src.connect(this.gain!)
+    src.connect(this.eqInput!)
     this.els.push(a)
     return a
   }
@@ -429,6 +455,30 @@ export class PlayerEngine {
 
   setVolume(v: number) {
     if (this.gain) this.gain.gain.value = v
+  }
+
+  /** 10 段 EQ（dB，-12~+12），频点 31Hz~16kHz */
+  setEQ(bands: number[]) {
+    if (bands.length !== 10) return
+    this.eqBands = bands.map((b) => Math.max(-12, Math.min(12, b || 0)))
+    if (!this.ctx) return
+    const now = this.ctx.currentTime
+    this.eqFilters.forEach((f, i) => f.gain.setTargetAtTime(this.eqBands[i], now, 0.05))
+  }
+
+  getEQ(): number[] {
+    return [...this.eqBands]
+  }
+
+  /** ReplayGain：db 为该曲建议增益；enabled=false 时链路直通 */
+  setReplayGain(enabled: boolean, db: number, preamp = 0) {
+    this.rgEnabled = enabled
+    this.rgDb = db || 0
+    this.rgPreamp = preamp
+    if (this.rgGain) {
+      const factor = enabled ? Math.pow(10, (this.rgDb + this.rgPreamp) / 20) : 1
+      this.rgGain.gain.value = Math.max(0.01, Math.min(8, factor))
+    }
   }
 
   seek(sec: number) {

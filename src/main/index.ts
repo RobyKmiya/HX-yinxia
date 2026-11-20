@@ -43,6 +43,7 @@ import { batchFavorite, batchRating, removeTracks, statsSummary } from './core/b
 import { exportM3U, exportM3UCopy, importM3U } from './core/m3u.mjs'
 import { autoPairLyrics, parseLyricText } from './core/lyrics.mjs'
 import { backupOnce } from './core/backup.mjs'
+import { scanReplayGain } from './core/rg.mjs'
 import { FORMATS, formatOf, convertOne, outputPathFor, verifyLossless, fileSize } from './core/convert.mjs'
 import { computePeaks } from './core/waveform.mjs'
 import { decodeRange, exportClip, clipOutputPath, PREVIEW_LIMIT_SEC } from './core/clip.mjs'
@@ -98,6 +99,7 @@ let liveFeed: FeedSlot | null = null // 正在推流给渲染层的解码槽
 let preFeed: FeedSlot | null = null // 预解码好的下一首（等接缝）
 let miniDragStart = null // mini 手动拖动起点 {x,y}
 const miniSnapEnabled = true
+let rgScanCancel = false // ReplayGain 批量扫描取消标志
 
 function send(channel, payload) {
   if (win && !win.isDestroyed()) win.webContents.send(channel, payload)
@@ -1253,6 +1255,21 @@ function registerIpc() {
   ipcMain.on('background:sync', (_e, payload) => {
     if (miniWin && !miniWin.isDestroyed()) miniWin.webContents.send('background:changed', payload)
   })
+
+  // ---- M6：ReplayGain 扫描 ----
+  ipcMain.handle('rg:scan', (e, ids) => {
+    const ff = ffmpegPath()
+    if (!ff) return { ok: false, reason: 'no-ffmpeg' }
+    rgScanCancel = false
+    const job = scanReplayGain(db, ff, ids || null, (p) => {
+      if (!e.sender.isDestroyed()) e.sender.send('rg:progress', p)
+    }, () => rgScanCancel)
+    void job.run().then(() => {
+      if (!e.sender.isDestroyed()) e.sender.send('rg:done', job.getResult())
+    })
+    return { ok: true, total: (ids && ids.length) || null }
+  })
+  ipcMain.handle('rg:cancel', () => { rgScanCancel = true; return true })
 
   // ---- 托盘 / 任务栏缩略图按钮 ----
   ipcMain.handle('app:set-tray', (_e, dataUrl) => { makeTray(dataUrl); return true })
