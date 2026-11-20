@@ -44,6 +44,7 @@ import { exportM3U, exportM3UCopy, importM3U } from './core/m3u.mjs'
 import { autoPairLyrics, parseLyricText } from './core/lyrics.mjs'
 import { FORMATS, formatOf, convertOne, outputPathFor, verifyLossless, fileSize } from './core/convert.mjs'
 import { computePeaks } from './core/waveform.mjs'
+import { decodeRange, exportClip, clipOutputPath, PREVIEW_LIMIT_SEC } from './core/clip.mjs'
 import { parseFile as parseAudioMeta } from 'music-metadata'
 
 // 启动取证日志（无论从 shell/资源管理器/快捷方式启动都可查）
@@ -855,6 +856,79 @@ function registerIpc() {
     }
     bootLog(`wave: 峰值 ${file.split(/[\\/]/).pop()} ${res.buckets}点 ${res.ms}ms`)
     return { ok: true, cached: false, ...data }
+  })
+
+  // ---- M5.2 剪辑：选区试听 + 导出 ----
+  ipcMain.handle('clip:preview', async (_e, payload) => {
+    const { path: file, start, end, rate } = payload || {}
+    const r = await decodeRange(ffmpegPath(), String(file || ''), {
+      start: Number(start) || 0,
+      end: Number(end) || 0,
+      rate: Number(rate) || 48000
+    })
+    if (!r.ok) return { ok: false, error: r.error }
+    // Buffer 直接过 IPC（结构化克隆），渲染层拿去建 AudioBuffer
+    return { ok: true, data: r.data, frames: r.frames, rate: r.rate, duration: r.duration, limit: PREVIEW_LIMIT_SEC }
+  })
+
+  ipcMain.handle('clip:export', async (e, payload) => {
+    const p = payload || {}
+    const file = String(p.path || '')
+    if (!file || !existsSync(file)) return { ok: false, error: '源文件不存在' }
+    const start = Number(p.start) || 0
+    const end = Number(p.end) || 0
+    if (end - start < 0.05) return { ok: false, error: '选区太短（至少 0.05 秒）' }
+    const output = clipOutputPath(file, String(p.format || 'mp3'), p.outDir || null)
+    const send = (ch: string, d: any) => {
+      if (!e.sender.isDestroyed()) e.sender.send(ch, d)
+    }
+    let lastEmit = 0
+    const r = await exportClip(
+      ffmpegPath(),
+      {
+        input: file,
+        output,
+        format: String(p.format || 'mp3'),
+        start,
+        end,
+        bitrate: p.bitrate ?? null,
+        vbr: !!p.vbr,
+        bitDepth: p.bitDepth ?? null,
+        sampleRate: p.sampleRate ?? null,
+        channels: p.channels ?? null,
+        fadeIn: p.fadeIn ?? 0,
+        fadeOut: p.fadeOut ?? 0,
+        withCover: p.withCover !== false
+      },
+      {
+        onProgress: (v) => {
+          const now = Date.now()
+          if (now - lastEmit > 120 || v >= 1) {
+            lastEmit = now
+            send('clip:progress', { progress: v })
+          }
+        }
+      }
+    )
+    if (!r.ok) {
+      bootLog(`clip: 导出失败 ${output.split(/[\\/]/).pop()} — ${r.error}`)
+      return { ok: false, error: r.error }
+    }
+    bootLog(`clip: 导出完成 ${output.split(/[\\/]/).pop()} ${(r.size / 1024).toFixed(0)}KB`)
+
+    // 可选：导出后自动入库（只扫这一首所在目录，不动整库）
+    let imported = 0
+    if (p.autoImport) {
+      try {
+        const dir = output.replace(/[\\/][^\\/]+$/, '')
+        const rep = await scanFolders(db, [dir], COVERS_DIR, () => {})
+        imported = rep.added || 0
+        send('library:event', { type: 'scan', file: output })
+      } catch (err) {
+        bootLog('clip: 自动入库失败 ' + (err as Error).message)
+      }
+    }
+    return { ok: true, outPath: output, size: r.size, imported }
   })
 
   // ---- M2：视图 / 歌单 / 批量 / M3U8 ----

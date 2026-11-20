@@ -19,6 +19,7 @@
     "test:decode": "node scripts/test-decode-args.mjs",
     "test:convert": "node scripts/test-convert.mjs",
     "test:wave": "node scripts/test-waveform.mjs",
+    "test:clip": "node scripts/test-clip.mjs",
     "postinstall": "node scripts/fix-sqlite-prebuild.mjs || node -e \"process.exit(0)\""
   },
   "dependencies": {

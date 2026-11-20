@@ -104,6 +104,9 @@ contextBridge.exposeInMainWorld('yinxia', {
   // M5.2 剪辑：波形
   wavePeaks: (payload) => ipcRenderer.invoke('wave:peaks', payload),
   onWaveProgress: (cb) => ipcRenderer.on('wave:progress', (_e, p) => cb(p)),
+  clipPreview: (payload) => ipcRenderer.invoke('clip:preview', payload),
+  clipExport: (payload) => ipcRenderer.invoke('clip:export', payload),
+  onClipProgress: (cb) => ipcRenderer.on('clip:progress', (_e, p) => cb(p)),
 
   onScanProgress: (cb) => ipcRenderer.on('scan:progress', (_e, p) => cb(p)),
   onScanDone: (cb) => ipcRenderer.on('scan:done', (_e, r) => cb(r)),
