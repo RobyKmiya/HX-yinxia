@@ -60,6 +60,14 @@ const exporting = ref(false)
 const expProgress = ref(0)
 const expResult = ref('')
 
+// ---- 剪辑工程（持久化）----
+const projects = ref<any[]>([])
+const curProjectId = ref(0)
+const projName = ref('')
+const savedSnap = ref('')
+const snap = () => JSON.stringify(timeline.value)
+const dirty = computed(() => snap() !== savedSnap.value)
+
 const fmt = computed(() => formats.value[expFormat.value])
 const selDur = computed(() => (sel.value ? Math.max(0, sel.value.end - sel.value.start) : 0))
 
@@ -144,6 +152,111 @@ function dropSeg(i: number) {
   note.value = ''
 }
 
+// ---- 工程：保存 / 打开 / 导入 / 导出 ----
+async function refreshProjects() {
+  projects.value = await window.yinxia.clipProjectList()
+}
+
+async function saveProj() {
+  if (!track.value) return
+  if (!timeline.value.length) {
+    note.value = '编辑轨是空的，没什么可存的'
+    return
+  }
+  const r = await window.yinxia.clipProjectSave({
+    id: curProjectId.value || null,
+    name: projName.value || `${track.value.title || '未命名'} 剪辑`,
+    trackPath: track.value.path,
+    trackId: track.value.id ?? null,
+    trackTitle: track.value.title || '',
+    segments: timeline.value.map((s) => ({ path: s.path, title: s.title, start: s.start, end: s.end })),
+    opts: {
+      format: expFormat.value,
+      bitrate: expBitrate.value,
+      bitDepth: expBitDepth.value,
+      sampleRate: expSampleRate.value,
+      fadeIn: fadeIn.value,
+      fadeOut: fadeOut.value
+    }
+  })
+  if (!r.ok || !r.project) {
+    error.value = r.error || '保存失败'
+    return
+  }
+  curProjectId.value = r.project.id
+  projName.value = r.project.name
+  savedSnap.value = snap()
+  await refreshProjects()
+  note.value = `工程已保存：${r.project.name}（${r.project.segCount} 段 / ${(r.project.total / 60).toFixed(1)} 分）`
+}
+
+async function openProj(id: number) {
+  if (!id) return
+  const r = await window.yinxia.clipProjectLoad(id)
+  if (!r.ok || !r.project) {
+    error.value = r.error || '打开失败'
+    return
+  }
+  const p = r.project
+  const row =
+    candidates.value.find((c) => c.path === p.trackPath) || {
+      id: p.trackId ?? -1,
+      path: p.trackPath,
+      title: p.trackTitle || '',
+      duration: p.total
+    }
+  await load(row)
+  // load() 会把编辑轨重置成整首，这里再覆盖回工程里的片段
+  timeline.value = p.segments.map((s) => ({ ...s }))
+  past.value = []
+  future.value = []
+  curProjectId.value = p.id
+  projName.value = p.name
+  if (p.opts?.format && formats.value[p.opts.format]) {
+    expFormat.value = p.opts.format
+    applyExportDefaults()
+    if (p.opts.bitrate != null) expBitrate.value = p.opts.bitrate
+    if (p.opts.bitDepth != null) expBitDepth.value = p.opts.bitDepth
+    if (p.opts.sampleRate != null) expSampleRate.value = p.opts.sampleRate
+    if (p.opts.fadeIn != null) fadeIn.value = p.opts.fadeIn
+    if (p.opts.fadeOut != null) fadeOut.value = p.opts.fadeOut
+  }
+  savedSnap.value = snap()
+  note.value = `已打开工程「${p.name}」：${p.segCount} 段 / ${(p.total / 60).toFixed(1)} 分`
+}
+
+async function delProj() {
+  if (!curProjectId.value) return
+  await window.yinxia.clipProjectDelete(curProjectId.value)
+  const gone = projects.value.find((p) => p.id === curProjectId.value)
+  curProjectId.value = 0
+  savedSnap.value = ''
+  await refreshProjects()
+  note.value = `已删除工程「${gone?.name || ''}」`
+}
+
+async function exportProj() {
+  if (!curProjectId.value) {
+    note.value = '先点「保存工程」，再导出成文件'
+    return
+  }
+  const r = await window.yinxia.clipProjectExport(curProjectId.value)
+  if (r.canceled) return
+  note.value = r.ok ? `工程已导出：${(r.path || '').split(/[\\/]/).pop()}` : r.error || '导出失败'
+}
+
+async function importProj() {
+  const r = await window.yinxia.clipProjectImport()
+  if (r.canceled) return
+  if (!r.ok || !r.project) {
+    error.value = r.error || '导入失败'
+    return
+  }
+  await refreshProjects()
+  await openProj(r.project.id)
+  if (r.missing) note.value = `已导入，但有 ${r.missing} 段源文件不在了（换机或删了文件）`
+}
+
 // ---- 波形 ----
 function destroy() {
   stopPreview()
@@ -185,6 +298,9 @@ async function load(t: any) {
   timeline.value = [{ path: t.path, title: t.title, start: 0, end: r.duration || t.duration || 0 }]
   past.value = []
   future.value = []
+  curProjectId.value = 0
+  projName.value = `${t.title || '未命名'} 剪辑`
+  savedSnap.value = snap()
 
   const t1 = performance.now()
   const rp = RegionsPlugin.create({ dragSelection: true } as any)
@@ -453,6 +569,7 @@ async function doExportSel() {
 onMounted(async () => {
   formats.value = await window.yinxia.convertFormats()
   applyExportDefaults()
+  await refreshProjects()
   const cand = player.current || store.selectedRows[0] || store.rows[0]
   if (cand) void load(cand)
   window.yinxia.onWaveProgress((p) => {
@@ -528,6 +645,26 @@ const candidates = computed(() => {
         <button class="btn ghost thin" :disabled="!canRedo" @click="redo">↷ 重做</button>
         <button class="btn ghost thin" @click="resetTimeline">重置</button>
       </div>
+
+      <div class="cl-proj">
+        <span class="cl-label">工程</span>
+        <input class="cl-proj-name" v-model="projName" placeholder="工程名（默认 曲名 剪辑）" />
+        <button class="btn ghost thin" :disabled="!timeline.length" @click="saveProj">
+          {{ curProjectId ? '保存修改' : '保存工程' }}
+        </button>
+        <select class="cl-select sm" :value="curProjectId" @change="openProj(+($event.target as HTMLSelectElement).value)">
+          <option :value="0">打开工程…</option>
+          <option v-for="p in projects" :key="p.id" :value="p.id">
+            {{ p.name }}（{{ p.segCount }}段/{{ (p.total / 60).toFixed(1) }}分）
+          </option>
+        </select>
+        <button class="btn ghost thin" :disabled="!curProjectId" @click="exportProj">导出文件</button>
+        <button class="btn ghost thin" @click="importProj">导入文件</button>
+        <button v-if="curProjectId" class="btn ghost thin" @click="delProj">删除工程</button>
+        <span v-if="dirty" class="cl-dirty">● 未保存</span>
+        <span v-else-if="curProjectId" class="cl-saved">已保存</span>
+      </div>
+
       <div class="cl-segs">
         <div v-for="(s, i) in timeline" :key="i" class="cl-seg">
           <span class="cl-seg-idx">{{ i + 1 }}</span>
@@ -630,6 +767,10 @@ const candidates = computed(() => {
 .cl-tl { margin-top: 14px; }
 .cl-tl-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 10px; }
 .cl-tl-sum { font-size: 11.5px; color: #7e93b8; }
+.cl-proj { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 8px 0 10px; border-top: 1px dashed var(--line); margin-bottom: 6px; }
+.cl-proj-name { font-size: 12px; padding: 5px 9px; border-radius: 8px; border: 1px solid var(--line); background: #fbfdff; color: var(--ink); width: 200px; }
+.cl-dirty { font-size: 11.5px; color: #c47a1a; font-weight: 600; }
+.cl-saved { font-size: 11.5px; color: #2fbf71; }
 .cl-segs { display: flex; gap: 8px; flex-wrap: wrap; }
 .cl-seg { display: flex; align-items: center; gap: 8px; background: #f2f7ff; border: 1px solid var(--line); border-radius: 9px; padding: 5px 9px; font-size: 11.5px; color: var(--ink); }
 .cl-seg-idx { width: 17px; height: 17px; border-radius: 50%; background: var(--grad); color: #fff; font-size: 10px; display: flex; align-items: center; justify-content: center; font-weight: 700; }

@@ -156,7 +156,28 @@ TTA→FLAC 假报警已由 ffmpeg 仲裁消除。
 3 段拼接试听 1960ms 就绪；应用内导出 2 段 10.0s → `_拼接1.mp3` 393KB（单段 198KB 的两倍）。
 
 ⚠️ 已知边界：删除选区只作用于**当前曲目**的片段（别的曲目片段不该按本曲时间轴切）；
-编辑轨不会持久化，切换曲目即重置；「铃声模板」还没做。
+「铃声模板」还没做。
+
+## M5.2 剪辑工程持久化（2026-11-20 第四轮）
+
+编辑轨不再「切曲目就没」——可以存下来继续编，也能导出成文件换机/备份。
+
+- **库表** `clip_projects`（schema v2，走增量迁移 `MIGRATIONS`，老库自动升）：
+  `name / track_path / segments_json / opts_json / total_s / created_at / updated_at`
+- **`core/projects.mjs`**：`saveProject`（带 id 即更新）/ `listProjects` / `loadProject` / `deleteProject`，
+  外加 `buildProjectFile` / `parseProjectFile` 做 `.yxproj`（纯 JSON）往返。
+- **界面**：编辑轨卡片里多一行「工程」——工程名输入、保存修改、打开工程下拉、导出文件、导入文件、
+  删除工程，右侧黄点「未保存」/绿字「已保存」。撤销重做、加片段、删除选区都会把状态标脏。
+- 打开工程会顺带还原导出参数（格式/码率/位深/采样率/淡入淡出）。
+
+⚠️ 踩到的两个坑（都已修）：
+1. **新建空库拿不到新表**：`migrate()` 对空库原本直接 `user_version = SCHEMA_VERSION`，
+   跳过了增量迁移 → 库版本是 v2 但 `clip_projects` 不存在。改成「先认领 v1，再跑迁移」。
+2. **同一毫秒保存的工程顺序不稳**：`ORDER BY updated_at DESC` 会打平，补 `id DESC` 兜底。
+
+回归 `npm run test:projects`（24 项：真建库、增改查删、文件往返、坏文件拒绝、片段净化）。
+实测：狗尿馆删两段 → 保存「回归工程A」→ 撤销标脏 → 从下拉打开还原 2 段并回到「已保存」；
+导出 `.yxproj` 再导入得到同名工程（2 段 / 106.96s / 无缺失片段）。
 
 ## 运行与安装（本机策略必读）
 

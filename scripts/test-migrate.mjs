@@ -35,7 +35,7 @@ if (!existsSync(realDir)) {
   })()
   const db = openDb(dirB)
   const after = db.prepare('SELECT count(*) c FROM tracks').get().c
-  ok(db.pragma('user_version', { simple: true }) === SCHEMA_VERSION, 'B 历史库认领为 v1（未重复建表报错）')
+  ok(db.pragma('user_version', { simple: true }) === SCHEMA_VERSION, 'B 历史库认领为 v' + SCHEMA_VERSION + '（未重复建表报错）')
   ok(before === after && after > 0, `B 数据零丢失 tracks ${before} → ${after}`)
   ok(db.prepare('SELECT count(*) c FROM play_history').get().c > 0, 'B play_history 仍在')
 
@@ -44,16 +44,17 @@ if (!existsSync(realDir)) {
   ok(r0.applied.length === 0, 'C 同版本重复调用无副作用')
 
   // D. 在同一库上跑一条假的 v2 迁移
-  MIGRATIONS.push({ to: 2, up: (d) => d.exec('ALTER TABLE tracks ADD COLUMN label TEXT') })
+  const nextV = SCHEMA_VERSION + 1
+  MIGRATIONS.push({ to: nextV, up: (d) => d.exec('ALTER TABLE tracks ADD COLUMN label TEXT') })
   const r = migrate(db)
-  ok(r.applied.join(',') === '2', `D 执行迁移 to=${r.applied.join(',')}`)
-  ok(db.pragma('user_version', { simple: true }) === 2, 'D user_version=2')
+  ok(r.applied.join(',') === String(nextV), `D 执行迁移 to=${r.applied.join(',')}`)
+  ok(db.pragma('user_version', { simple: true }) === nextV, `D user_version=${nextV}`)
   ok(!!r.backup && existsSync(r.backup), `D 迁移前落快照 ${r.backup ? r.backup.split(/[\\/]/).pop() : 'null'}`)
   const cols = db.prepare('PRAGMA table_info(tracks)').all().map((c) => c.name)
   ok(cols.includes('label'), 'D 新列已加')
   ok(db.prepare('SELECT count(*) c FROM tracks').get().c === after, 'D 迁移后数据完好')
 
-  // E. 降级保护：库里 2 > 程序支持 1，再次打开必须拒绝而不是硬跑
+  // E. 降级保护：库里版本 > 程序支持，再次打开必须拒绝而不是硬跑
   let threw = false
   try { migrate(db) } catch { threw = true }
   ok(threw, 'E 高版本库拒绝打开（防降级损坏）')

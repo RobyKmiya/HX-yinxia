@@ -94,16 +94,33 @@ CREATE TABLE IF NOT EXISTS jobs (
  * 之后的任何表/列变更都必须新增一条 MIGRATION，不要直接改 SCHEMA，
  * 否则老用户的曲库会与代码脱节。
  */
-export const SCHEMA_VERSION = 1
+export const SCHEMA_VERSION = 2
 
 /**
  * 增量迁移表：{ to: 目标版本, up(db) { ... } }
  * 约定：from = to - 1，必须幂等失败即中止（跑在事务里，抛错整体回滚）。
- * 示例（M5 启用时按需追加）：
- *   { to: 2, up: (db) => db.exec('ALTER TABLE tracks ADD COLUMN label TEXT') }
  */
 export const MIGRATIONS = [
-  // 目前无增量迁移：v1 即基线
+  // v2：剪辑工程（M5.2 编辑轨持久化）——保存/继续编辑/导出工程文件
+  {
+    to: 2,
+    up: (db) =>
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS clip_projects (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          name TEXT NOT NULL,
+          track_id INTEGER,
+          track_path TEXT NOT NULL,
+          track_title TEXT,
+          segments_json TEXT NOT NULL,
+          opts_json TEXT,
+          total_s REAL NOT NULL DEFAULT 0,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_clip_projects_updated ON clip_projects(updated_at DESC);
+      `)
+  }
 ]
 
 /** 现有库里是否已有音匣的表（用来区分「全新空库」和「历史库认领」） */
@@ -128,19 +145,26 @@ export function migrate(db) {
     )
   }
 
-  // 基线：空库与历史库都走这里（CREATE IF NOT EXISTS 对已有表无副作用）
+  // 基线：空库与历史库都走这里（CREATE IF NOT EXISTS 对已有表无副作用）。
+  // 注意：基线只代表 v1，认领成 v1 后**还要继续跑增量迁移**，
+  // 否则新建的库会「版本号是新的、表却是旧的」（clip_projects 就是这么丢的）。
   if (from === 0) {
     db.exec(SCHEMA)
-    db.pragma(`user_version = ${SCHEMA_VERSION}`)
-    return { from: 0, to: SCHEMA_VERSION, applied: [], backup: null }
+    db.pragma('user_version = 1')
+    return finishMigrations(db, 1, { skipBackup: true })
   }
 
+  return finishMigrations(db, from)
+}
+
+/** 从 from 逐级跑增量迁移到 SCHEMA_VERSION */
+function finishMigrations(db, from, { skipBackup = false } = {}) {
   const pending = MIGRATIONS.filter((m) => m.to > from).sort((a, b) => a.to - b.to)
   if (!pending.length) return { from, to: from, applied: [], backup: null }
 
-  // 真要改结构了，先落一份快照（只在历史库上做，空库没数据不值得备份）
+  // 真要改结构了，先落一份快照（刚建的空库没数据，不值得备份）
   let backup = null
-  if (hasExistingSchema(db)) {
+  if (!skipBackup && hasExistingSchema(db)) {
     const file = db.name
     backup = `${file}.bak-v${from}-${Date.now()}`
     db.exec(`VACUUM INTO '${backup.replace(/'/g, "''")}'`)

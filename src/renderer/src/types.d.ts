@@ -197,6 +197,36 @@ export interface YinxiaBridge {
     outDir?: string | null
     autoImport?: boolean
   }) => Promise<{ ok: boolean; error?: string; outPath?: string; size?: number; imported?: number; duration?: number; segments?: number }>
+
+  // M5.2 剪辑工程
+  clipProjectSave: (payload: {
+    id?: number | null
+    name: string
+    trackPath: string
+    trackId?: number | null
+    trackTitle?: string
+    segments: { path: string; title?: string; start: number; end: number }[]
+    opts?: Record<string, any>
+  }) => Promise<{ ok: boolean; project?: ClipProject; error?: string }>
+  clipProjectList: () => Promise<ClipProject[]>
+  clipProjectLoad: (id: number) => Promise<{ ok: boolean; project?: ClipProject; error?: string }>
+  clipProjectDelete: (id: number) => Promise<{ ok: boolean }>
+  clipProjectExport: (payload: number | { id: number; path?: string }) => Promise<{ ok: boolean; path?: string; error?: string; canceled?: boolean }>
+  clipProjectImport: (payload?: { path?: string }) => Promise<{ ok: boolean; project?: ClipProject; missing?: number; error?: string; canceled?: boolean }>
+}
+
+export interface ClipProject {
+  id: number
+  name: string
+  trackId: number | null
+  trackPath: string
+  trackTitle: string
+  segments: { path: string; title?: string; start: number; end: number }[]
+  segCount: number
+  total: number
+  opts: Record<string, any>
+  createdAt: string
+  updatedAt: string
 }
 
 export interface ConvertFormat {

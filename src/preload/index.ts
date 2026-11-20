@@ -107,6 +107,12 @@ contextBridge.exposeInMainWorld('yinxia', {
   clipPreview: (payload) => ipcRenderer.invoke('clip:preview', payload),
   clipExport: (payload) => ipcRenderer.invoke('clip:export', payload),
   clipTimelineExport: (payload) => ipcRenderer.invoke('clip:timeline-export', payload),
+  clipProjectSave: (payload) => ipcRenderer.invoke('clip:project-save', payload),
+  clipProjectList: () => ipcRenderer.invoke('clip:project-list'),
+  clipProjectLoad: (id) => ipcRenderer.invoke('clip:project-load', id),
+  clipProjectDelete: (id) => ipcRenderer.invoke('clip:project-delete', id),
+  clipProjectExport: (payload) => ipcRenderer.invoke('clip:project-export', payload),
+  clipProjectImport: (payload) => ipcRenderer.invoke('clip:project-import', payload),
   onClipProgress: (cb) => ipcRenderer.on('clip:progress', (_e, p) => cb(p)),
 
   onScanProgress: (cb) => ipcRenderer.on('scan:progress', (_e, p) => cb(p)),

@@ -46,6 +46,7 @@ import { FORMATS, formatOf, convertOne, outputPathFor, verifyLossless, fileSize 
 import { computePeaks } from './core/waveform.mjs'
 import { decodeRange, exportClip, clipOutputPath, PREVIEW_LIMIT_SEC } from './core/clip.mjs'
 import { exportTimeline } from './core/timeline-export.mjs'
+import { saveProject, listProjects, loadProject, deleteProject, buildProjectFile, parseProjectFile, PROJECT_EXT } from './core/projects.mjs'
 import { parseFile as parseAudioMeta } from 'music-metadata'
 
 // 启动取证日志（无论从 shell/资源管理器/快捷方式启动都可查）
@@ -993,6 +994,71 @@ function registerIpc() {
       }
     }
     return { ok: true, outPath: output, size: r.size, imported, duration: r.duration, segments: r.segments }
+  })
+
+  // ---- M5.2 剪辑工程：存库继续编辑 / 导出导入 .yxproj ----
+  ipcMain.handle('clip:project-save', (_e, payload) => {
+    try {
+      const p = saveProject(db, payload || {})
+      bootLog(`project: 已保存「${p.name}」 ${p.segCount}段 ${p.total.toFixed(1)}s`)
+      return { ok: true, project: p }
+    } catch (err) {
+      return { ok: false, error: (err as Error).message }
+    }
+  })
+  ipcMain.handle('clip:project-list', () => listProjects(db))
+  ipcMain.handle('clip:project-load', (_e, id) => {
+    const p = loadProject(db, Number(id))
+    return p ? { ok: true, project: p } : { ok: false, error: '工程不存在' }
+  })
+  ipcMain.handle('clip:project-delete', (_e, id) => ({ ok: deleteProject(db, Number(id)) }))
+
+  ipcMain.handle('clip:project-export', async (_e, payload) => {
+    const id = Number(typeof payload === 'object' ? payload?.id : payload)
+    const p = loadProject(db, id)
+    if (!p) return { ok: false, error: '工程不存在' }
+    const safe = p.name.replace(/[\\/:*?"<>|]/g, '_').slice(0, 60) || '剪辑工程'
+    // 传了 path 就跳过对话框（自动化/脚本用；UI 不传，走系统保存框）
+    let target = typeof payload === 'object' ? String(payload?.path || '') : ''
+    if (!target) {
+      const r = await dialog.showSaveDialog({
+        title: '导出剪辑工程',
+        defaultPath: `${safe}.${PROJECT_EXT}`,
+        filters: [{ name: '音匣剪辑工程', extensions: [PROJECT_EXT] }]
+      })
+      if (r.canceled || !r.filePath) return { ok: false, canceled: true }
+      target = r.filePath
+    }
+    try {
+      writeFileSync(target, buildProjectFile(p), 'utf8')
+      bootLog(`project: 导出文件 ${target}`)
+      return { ok: true, path: target }
+    } catch (err) {
+      return { ok: false, error: (err as Error).message }
+    }
+  })
+
+  ipcMain.handle('clip:project-import', async (_e, payload) => {
+    let file = typeof payload === 'object' ? String(payload?.path || '') : ''
+    if (!file) {
+      const r = await dialog.showOpenDialog({
+        title: '导入剪辑工程',
+        properties: ['openFile'],
+        filters: [{ name: '音匣剪辑工程', extensions: [PROJECT_EXT, 'json'] }]
+      })
+      if (r.canceled || !r.filePaths.length) return { ok: false, canceled: true }
+      file = r.filePaths[0]
+    }
+    try {
+      const input = parseProjectFile(readFileSync(file, 'utf8'))
+      // 校验片段源文件还在（换机/删库时能提前告诉用户，而不是打开一片空白）
+      const missing = input.segments.filter((s) => !existsSync(s.path)).length
+      const p = saveProject(db, input)
+      bootLog(`project: 导入 ${file} → 「${p.name}」${missing ? `（${missing} 段源文件缺失）` : ''}`)
+      return { ok: true, project: p, missing }
+    } catch (err) {
+      return { ok: false, error: (err as Error).message }
+    }
   })
 
   // ---- M2：视图 / 歌单 / 批量 / M3U8 ----
