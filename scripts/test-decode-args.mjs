@@ -29,4 +29,18 @@ ok(dsd.includes('pcm_f32le') && dsd[dsd.indexOf('-ac') + 1] === '2', '输出 f32
 const dsd2 = buildDecodeArgs('E:/x/01.dsf', 44100, { seekSec: 0 })
 ok(dsd2[dsd2.indexOf('-af') + 1].includes('aresample=44100'), '目标采样率跟随 AudioContext')
 
+// probeDuration 必须走快路（只读头信息）：8 分钟 DSD 整曲解码要 33 秒，快路 <1 秒
+import { existsSync } from 'node:fs'
+const FF = 'D:/DSH/yinxia/node_modules/ffmpeg-static/ffmpeg.exe'
+const REAL = 'E:/Music/永恒摇滚/万能青年旅店 DELUXE DSD REMASTERED DSF分轨/06.秦皇岛.dsf'
+if (existsSync(REAL) && existsSync(FF)) {
+  const t0 = Date.now()
+  const d = await probeDuration(FF, REAL)
+  const ms = Date.now() - t0
+  ok(d && Math.abs(d - 481) < 2, `probeDuration 结果 ${d && d.toFixed(2)}s（≈481s）`)
+  ok(ms < 5000, `probeDuration 耗时 ${ms}ms（快路应 <5000，整曲解码是 33000+）`)
+} else {
+  console.log('SKIP probeDuration 实测（文件或 ffmpeg 不在）')
+}
+
 console.log(process.exitCode ? 'DECODE-ARGS FAIL' : 'DECODE-ARGS PASS')

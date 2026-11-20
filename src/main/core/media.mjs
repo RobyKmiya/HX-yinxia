@@ -70,22 +70,42 @@ export function startDecodePump(ffmpegPath, path, targetRate, onChunk, onEnd, { 
   }
 }
 
-/** 用 ffmpeg 解析时长（DB 缺 duration 时兜底，如某些 DSD/WMA）：跑完读 stderr 的 time=。 */
+/**
+ * 用 ffmpeg 解析时长（DB 缺 duration 时兜底，如某些 DSD/WMA/TTA）。
+ * 快路：只读头信息拿 `Duration:`，不解码——实测 8 分钟 DSF 469ms；
+ * 慢路：头里没有时长（流式/非常规容器）才整曲解码读 `time=`——同一个文件要 33257ms，
+ * 所以一定要先走快路，否则「点了曲目要等三十秒才响」。
+ */
 export function probeDuration(ffmpegPath, path) {
   return new Promise((resolve) => {
     if (!ffmpegPath || !existsSync(ffmpegPath)) return resolve(null)
-    const p = spawn(ffmpegPath, ['-v', 'info', '-i', path, '-f', 'null', '-'], { windowsHide: true })
-    let err = ''
-    p.stderr.on('data', (d) => (err += d.toString()))
-    p.on('close', () => {
-      const times = [...err.matchAll(/time=(\d+):(\d+):(\d+\.\d+)/g)]
-      const last = times[times.length - 1]
-      if (last) {
-        resolve(Number(last[1]) * 3600 + Number(last[2]) * 60 + Number(last[3]))
-      } else {
-        resolve(null)
-      }
+
+    const parseDurationLine = (text) => {
+      const m = text.match(/Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)/)
+      if (!m) return null
+      const sec = Number(m[1]) * 3600 + Number(m[2]) * 60 + Number(m[3])
+      return Number.isFinite(sec) && sec > 0 ? sec : null
+    }
+
+    // 快路：ffmpeg -i 只打印输入信息就退出（会以 code 1 结束，属正常）
+    const fast = spawn(ffmpegPath, ['-hide_banner', '-i', path], { windowsHide: true })
+    let head = ''
+    fast.stderr.on('data', (d) => (head += d.toString()))
+    fast.on('error', () => resolve(null))
+    fast.on('close', () => {
+      const quick = parseDurationLine(head)
+      if (quick) return resolve(quick)
+
+      // 慢路：整曲解码，读最后一个 time=
+      const p = spawn(ffmpegPath, ['-v', 'info', '-i', path, '-f', 'null', '-'], { windowsHide: true })
+      let err = ''
+      p.stderr.on('data', (d) => (err += d.toString()))
+      p.on('close', () => {
+        const times = [...err.matchAll(/time=(\d+):(\d+):(\d+\.\d+)/g)]
+        const last = times[times.length - 1]
+        resolve(last ? Number(last[1]) * 3600 + Number(last[2]) * 60 + Number(last[3]) : null)
+      })
+      p.on('error', () => resolve(null))
     })
-    p.on('error', () => resolve(null))
   })
 }
