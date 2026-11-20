@@ -18,12 +18,15 @@ const WORKLET_SRC = `
 class RingFeeder extends AudioWorkletProcessor {
   constructor(){
     super()
+    // sampleRate 是 AudioWorklet 全局；Node 回归里没有，兜个 48k（包络时长误差可忽略）
+    this.sr = (typeof sampleRate === "number" && sampleRate > 0) ? sampleRate : 48000
     const cap = 1 << 21            // 交错样本数（= cap/2 帧，48k 下约 21 秒）
     this.cap = cap
     this.frameCap = cap >> 1
     this.buf = new Float32Array(cap)
     this.r = 0; this.w = 0; this.count = 0   // count 单位：帧
     this.gain = 1; this.playing = false; this.eof = false
+    this.env = 0                             // 包络：暂停/切歌时 6ms 内降到 0，避免爆音
     this.played = 0; this.lastPosPost = 0
     this.port.onmessage = (e) => {
       const d = e.data
@@ -50,13 +53,19 @@ class RingFeeder extends AudioWorkletProcessor {
   process(_inputs, outputs){
     const out = outputs[0]
     const frames = out[0].length
+    const target = this.playing ? 1 : 0
+    // 6ms 线性包络：直接硬切会在波形中途截断产生 "咔" 声（实测暂停/切歌都能听到）
+    const step = 1 / (0.006 * this.sr)
     let played = 0
-    if (this.playing){
+    if (this.env !== target || target === 1){
       const o0 = out[0], o1 = out[1]
       for (let i = 0; i < frames; i++){
+        if (this.env < target) this.env = Math.min(target, this.env + step)
+        else if (this.env > target) this.env = Math.max(target, this.env - step)
         if (this.count === 0) break
-        o0[i] = this.buf[this.r] * this.gain; this.r = (this.r + 1) % this.cap
-        o1[i] = this.buf[this.r] * this.gain; this.r = (this.r + 1) % this.cap
+        if (target === 0 && this.env <= 0) break
+        o0[i] = this.buf[this.r] * this.gain * this.env; this.r = (this.r + 1) % this.cap
+        o1[i] = this.buf[this.r] * this.gain * this.env; this.r = (this.r + 1) % this.cap
         this.count--
         played++
       }
@@ -90,28 +99,38 @@ function fileUrl(path: string) {
 export class PlayerEngine {
   private ctx: AudioContext | null = null
   private gain: GainNode | null = null
-  private elA: HTMLAudioElement | null = null
-  private elB: HTMLAudioElement | null = null
-  private srcA: MediaElementAudioSourceNode | null = null
-  private srcB: MediaElementAudioSourceNode | null = null
   private worklet: AudioWorkletNode | null = null
   private workletReady: Promise<void> | null = null
   private bSamples = 0
   private bDrained = false
   private currentPath = ''
   private tickTimer: ReturnType<typeof setInterval> | null = null
+  private rafId = 0
+  private lastEmitAt = 0
   private pendingBSeek = 0
-  private aFallbackTried = false
+  /** seek 后等待新数据凑够再出声：-1 表示不在等待 */
+  private awaitChunks = -1
+  private awaitNeed = 1
+  private autoplayAfterData = true
 
   engine: 'A' | 'B' = 'A'
   playing = false
   duration = 0
+  /** 每次 play/seek 递增，用于丢弃上一条解码流的迟到数据（跨曲污染） */
+  private gen = 0
+  /** 诊断用：最近一次 play/seek 的发起时刻与首个真实位置变化的耗时 */
+  private opAt = 0
+  private opLabel = ''
+  private opLatency = 0
+  private firstPosAfterOp = -1
   /** 引擎B 无缝接缝后要减掉的位置基点（秒）：环形缓冲是连续的，不重置，
    *  所以用基点把「新曲目的 0 秒」对齐到接缝处，UI 才不会显示成上一首的进度。 */
   private posOffset = 0
   onTick: (pos: number, dur: number) => void = () => {}
   onEnded: (completed: boolean) => void = () => {}
   onEngineChange: (mode: 'A' | 'B') => void = () => {}
+  /** seek 状态：true=已请求跳转但声音还没到位（引擎B 要重启解码泵，DSD 约 400ms） */
+  onSeekState: (seeking: boolean) => void = () => {}
   /** 引擎B 无缝接缝发生时回调（已在播下一首，只需更新元数据，别碰 worklet） */
   onGapless: (path: string) => void = () => {}
 
@@ -139,6 +158,14 @@ export class PlayerEngine {
             if (!this.worklet) return
             const f32 = new Float32Array(chunk.buffer, chunk.byteOffset, chunk.byteLength >> 2)
             this.worklet.port.postMessage({ type: 'pcm', data: f32 }, [f32.buffer])
+            // 刚 seek 过：等缓冲够一点再出声，否则一上来就 underrun（断续）
+            if (this.awaitChunks >= 0) {
+              this.awaitChunks++
+              if (this.awaitChunks >= this.awaitNeed) {
+                this.awaitChunks = -1
+                if (this.autoplayAfterData) this.worklet.port.postMessage({ type: 'play', value: true })
+              }
+            }
           })
           window.yinxia.onDecodeEnd((info) => {
             if (info && info.code !== 0) {
@@ -169,6 +196,13 @@ export class PlayerEngine {
       // played 自带 seek 基点且单调递增（reset 时归到 base），直接赋值即可；
       // 用 max 会让「往回拖进度条」后位置卡住不动。
       this.bSamples = d.played
+      // 诊断：记录「发起 play/seek」到「真实位置开始变化」的耗时
+      if (this.opAt && this.firstPosAfterOp < 0) {
+        this.firstPosAfterOp = this.bSamples
+        this.opLatency = Date.now() - this.opAt
+        this.opAt = 0
+        this.onSeekState(false)
+      }
       // 回报已播帧数 → 主进程据此给 ffmpeg 背压（否则它 20 倍速灌爆环形缓冲）
       window.yinxia.ack?.(d.played)
     } else if (d.type === 'drained') {
@@ -176,37 +210,60 @@ export class PlayerEngine {
     }
   }
 
-  private el(el: HTMLAudioElement | null): HTMLAudioElement {
-    if (!el) throw new Error('no element')
-    return el
+  /** 诊断快照（CDP 验收/性能测量用，不影响播放） */
+  diag() {
+    return {
+      engine: this.engine,
+      playing: this.playing,
+      position: this.position,
+      duration: this.duration,
+      sampleRate: this.ctx?.sampleRate || 0,
+      ctxState: this.ctx?.state || 'none',
+      workletReady: !!this.worklet,
+      bSamples: this.bSamples,
+      posOffset: this.posOffset,
+      gen: this.gen,
+      opLabel: this.opLabel,
+      opLatencyMs: this.opLatency,
+      volume: this.gain?.gain.value ?? 0
+    }
   }
 
-  private makeAudioEl(which: 'A' | 'B'): HTMLAudioElement {
+  private beginOp(label: string) {
+    this.opLabel = label
+    this.opAt = Date.now()
+    this.firstPosAfterOp = -1
+    this.opLatency = 0
+  }
+
+  /** 引擎A 的两个元素槽：一个在播，另一个空闲（用于预加载下一首） */
+  private els: HTMLAudioElement[] = []
+
+  private makeAudioEl(): HTMLAudioElement {
     const a = new Audio()
     a.preload = 'auto'
     const src = this.ensureCtx().createMediaElementSource(a)
     src.connect(this.gain!)
-    if (which === 'A') {
-      this.elA = a
-      this.srcA = src
-    } else {
-      this.elB = a
-      this.srcB = src
-    }
+    this.els.push(a)
     return a
+  }
+
+  /**
+   * 空闲槽。**不要硬编码 elA**：无缝换轨是「播放中的元素与预加载元素互换角色」，
+   * 旧实现把 elB/_elActive 换掉却留着 elA 指向已停用的那个，
+   * 结果第 3 首会对着停用的元素等 canplay —— 声音没了、UI 还在显示在播。
+   */
+  private idleEl(): HTMLAudioElement {
+    const idle = this.els.find((e) => e !== this._elActive)
+    return idle || this.makeAudioEl()
   }
 
   private attachElHandlers(el: HTMLAudioElement) {
     el.onended = () => {
       if (this.elActive === el) this.onEnded(true)
     }
-    el.onerror = () => {
-      // 引擎A 解码失败（如 alac/aiff）→ 引擎B 兜底
-      if (this.elActive === el && this.currentPath && !this.aFallbackTried) {
-        this.aFallbackTried = true
-        this.startViaB(this.currentPath, el.currentTime || 0)
-      }
-    }
+    // 解码失败统一由 playViaA 的 promise reject → play() 里兜底切引擎B，
+    // 这里不再挂 onerror（两边都兜会导致同时起两个解码泵）
   }
 
   private get elActive(): HTMLAudioElement | null {
@@ -224,9 +281,10 @@ export class PlayerEngine {
   }
 
   async play(track: TrackRow, seekSec = 0): Promise<void> {
+    this.gen++
+    this.beginOp(seekSec > 0 ? 'play+seek' : 'play')
     this.currentPath = track.path
     this.duration = track.duration || 0
-    this.aFallbackTried = false
     this.posOffset = 0
     const want = engineForFormat(track.format)
     this.stopAll()
@@ -246,14 +304,34 @@ export class PlayerEngine {
     if (this.worklet) this.worklet.port.postMessage({ type: 'play', value: false })
     this.engine = 'A'
     this.onEngineChange('A')
-    if (!this.elA) this.makeAudioEl('A')
-    const el = this.elA!
+    const el = this.idleEl()
     this._elActive = el
     this.attachElHandlers(el)
     el.src = fileUrl(track.path)
     await new Promise<void>((resolve, reject) => {
-      el.oncanplay = () => resolve()
-      el.onerror = () => reject(new Error('audio load error'))
+      let done = false
+      const ok = () => {
+        if (done) return
+        done = true
+        cleanup()
+        resolve()
+      }
+      const bad = () => {
+        if (done) return
+        done = true
+        cleanup()
+        reject(new Error('audio load error'))
+      }
+      const cleanup = () => {
+        el.removeEventListener('canplay', ok)
+        el.removeEventListener('loadeddata', ok)
+        el.removeEventListener('error', bad)
+      }
+      el.addEventListener('canplay', ok)
+      // 有些短 wav/opus 只发 loadeddata 不发 canplay，两个都接住，别再无谓地干等
+      el.addEventListener('loadeddata', ok)
+      el.addEventListener('error', bad)
+      setTimeout(() => { if (!done && el.readyState >= 2) ok() }, 1200)
       el.load()
     })
     if (seekSec > 0) el.currentTime = seekSec
@@ -263,7 +341,7 @@ export class PlayerEngine {
     this.startTick()
   }
 
-  private async playViaB(path: string, seekSec: number, force = false): Promise<void> {
+  private async playViaB(path: string, seekSec: number, force = false, autoplay = true): Promise<void> {
     const ctx = this.ensureCtx()
     await this.workletReady
     if (this._elActive) {
@@ -274,6 +352,19 @@ export class PlayerEngine {
     this.onEngineChange('B')
     this.pendingBSeek = seekSec
     this.posOffset = 0
+
+    // 关键：先静音 + 清缓冲，再启动解码泵。
+    // 旧实现是「等 decode 返回才 reset」，这期间 worklet 仍会把环形缓冲里上一段音频
+    // （旧位置的尾巴）继续放出去 —— 实测 seek 后还能听到约 0.3~0.5 秒的错误位置。
+    const baseFrames = seekSec > 0 ? Math.round(seekSec * ctx.sampleRate) : 0
+    this.worklet!.port.postMessage({ type: 'play', value: false })
+    this.worklet!.port.postMessage({ type: 'reset', base: baseFrames })
+    this.bSamples = baseFrames
+    this.bDrained = false
+    this.awaitChunks = 0
+    this.awaitNeed = seekSec > 0 ? 2 : 1 // seek 要等两包（≈170ms）再出声，避免一上来就 underrun
+    this.autoplayAfterData = autoplay
+
     const res = await window.yinxia.decode({
       path,
       format: path.split('.').pop() || '',
@@ -282,44 +373,41 @@ export class PlayerEngine {
       force
     })
     if (!res.ok) throw new Error(res.reason || 'decode failed')
-    const baseFrames = seekSec > 0 ? Math.round(seekSec * ctx.sampleRate) : 0
-    this.worklet!.port.postMessage({ type: 'reset', base: baseFrames })
     this.worklet!.port.postMessage({ type: 'gain', value: this.gain!.gain.value })
-    this.bSamples = baseFrames
-    this.bDrained = false
-    this.worklet!.port.postMessage({ type: 'play', value: true })
     await ctx.resume()
-    this.playing = true
+    this.playing = autoplay
     this.startTick()
   }
 
-  private startViaB(path: string, seekSec: number) {
-    void this.playViaB(path, seekSec, true)
+  private startViaB(path: string, seekSec: number, autoplay = true) {
+    void this.playViaB(path, seekSec, true, autoplay)
   }
 
-  /** 引擎A 预加载下一曲（无缝衔接） */
+  /** 引擎A 预加载下一曲到空闲槽（无缝衔接） */
   preloadNext(track: TrackRow | null) {
     if (!track || engineForFormat(track.format) !== 'A') return
-    if (!this.elB) this.makeAudioEl('B')
-    const idle = this.elB!
+    const idle = this.idleEl()
     if (idle.src === fileUrl(track.path)) return
     idle.src = fileUrl(track.path)
     idle.load()
   }
 
-  /** 引擎A 无缝切换到预加载元素 */
+  /** 引擎A 无缝切换到预加载好的空闲槽 */
   async swapToPreloaded(track: TrackRow): Promise<void> {
-    if (!this.elB || !this.elB.src) return this.play(track)
+    const next = this.idleEl()
+    if (!next.src) return this.play(track)
     const ctx = this.ensureCtx()
     const old = this._elActive
-    this._elActive = this.elB
-    this.elB = old
-    if (old) old.removeAttribute('src')
-    this.attachElHandlers(this._elActive!)
+    this._elActive = next
+    if (old) {
+      old.pause()
+      old.removeAttribute('src')
+    }
+    this.attachElHandlers(next)
     this.currentPath = track.path
     this.duration = track.duration || 0
     await ctx.resume()
-    await this._elActive!.play()
+    await next.play()
     this.playing = true
   }
 
@@ -344,10 +432,17 @@ export class PlayerEngine {
   }
 
   seek(sec: number) {
+    this.gen++
+    this.beginOp('seek')
+    this.onSeekState(true) // 让 UI 显示「跳转中」，别假装已经到位
     if (this.engine === 'A' && this._elActive) {
+      // 引擎A 是原生元素，直接改 currentTime；播放在下一帧就接上
       this._elActive.currentTime = sec
     } else if (this.currentPath) {
-      this.startViaB(this.currentPath, sec)
+      // 引擎B 要重启解码泵（DSD 约 400ms）；暂停状态跳转不应自己开始播
+      this.startViaB(this.currentPath, sec, this.playing)
+    } else {
+      this.onSeekState(false)
     }
   }
 
@@ -363,23 +458,51 @@ export class PlayerEngine {
   }
 
   private startTick() {
-    if (this.tickTimer) return
-    this.tickTimer = setInterval(() => {
-      const pos = this.position
-      this.onTick(pos, this.duration)
-      // 引擎B 自然播完（解码流已排空）
-      if (this.engine === 'B' && this.bDrained && this.playing) {
-        this.bDrained = false
-        this.playing = false
-        this.onEnded(true)
+    if (this.tickTimer || this.rafId) return
+    // rAF 跟着显示器刷新（约 60fps）：进度条、桌面歌词、迷你窗才跟得上耳朵。
+    // 旧实现是 200ms 定时器（5Hz），拖动/跳转后 UI 要等最多 200ms 才反映，
+    // 而且引擎A 明明 0ms 就跳好了，看起来却像「卡了一下」。
+    const loop = () => {
+      if (!this.rafId && !this.tickTimer) return
+      // 封顶 60fps：这块屏是 120Hz，满速重渲染进度条纯属浪费 CPU
+      const now = performance.now()
+      if (now - this.lastEmitAt >= 15) {
+        this.lastEmitAt = now
+        this.emitTick()
       }
-    }, 200)
+      this.rafId = requestAnimationFrame(loop)
+    }
+    this.rafId = requestAnimationFrame(loop)
+    // 兜底：窗口最小化时 rAF 被挂起，靠 8Hz 定时器维持歌词/无缝衔接的逻辑
+    this.tickTimer = setInterval(() => {
+      if (document.hidden) this.emitTick()
+    }, 125)
+  }
+
+  private emitTick() {
+    const pos = this.position
+    if (this.opAt && this.engine === 'A' && pos > 0) {
+      this.opLatency = Date.now() - this.opAt
+      this.opAt = 0
+      this.onSeekState(false)
+    }
+    this.onTick(pos, this.duration)
+    // 引擎B 自然播完（解码流已排空）
+    if (this.engine === 'B' && this.bDrained && this.playing) {
+      this.bDrained = false
+      this.playing = false
+      this.onEnded(true)
+    }
   }
 
   private stopTick() {
     if (this.tickTimer) {
       clearInterval(this.tickTimer)
       this.tickTimer = null
+    }
+    if (this.rafId) {
+      cancelAnimationFrame(this.rafId)
+      this.rafId = 0
     }
   }
 }

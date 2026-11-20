@@ -701,7 +701,7 @@ watch(activeLyricIdx, (i) => {
         </div>
         <div class="pb-progress">
           <span>{{ fmtTime(player.position) }}</span>
-          <div class="pb-track" @click="seekClick"><div class="pb-fill" :style="{ width: progressPct }" /></div>
+          <div class="pb-track" :class="{ seeking: player.seeking }" @click="seekClick"><div class="pb-fill" :style="{ width: progressPct }" /></div>
           <span>{{ fmtTime(player.duration) }}</span>
         </div>
         <div class="pb-extra">

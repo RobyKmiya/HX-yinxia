@@ -220,7 +220,10 @@ body {
   box-shadow: var(--shadow);
 }
 .pb-progress { flex: 1; display: flex; align-items: center; gap: 10px; font-size: 11px; color: #8aa3cd; }
-.pb-fill { width: 0%; height: 100%; background: var(--grad); }
+.pb-fill { width: 0%; height: 100%; background: var(--grad); transition: width .12s linear; }
+/* 引擎B 跳转要重启解码泵（DSD 约 400ms）：这段时间声音还没到，进度条闪一下别装已经好了 */
+.pb-track.seeking .pb-fill { animation: pb-seek-pulse .5s ease-in-out infinite; }
+@keyframes pb-seek-pulse { 0%,100% { opacity: 1 } 50% { opacity: .35 } }
 .pb-extra { font-size: 12px; color: #9db4d8; white-space: nowrap; }
 
 /* ---------- M3：右侧面板页签 / 歌词面板 ---------- */

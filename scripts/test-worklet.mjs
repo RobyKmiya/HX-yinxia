@@ -84,15 +84,22 @@ const sine = (frames, startFrame = 0) => {
   ok(playedFrames >= total * 0.99, `输出帧数 ${playedFrames} / 期望 ${total}（≥99%）`)
   ok(shortBlocks <= 1, `缓冲中途断流块 ${shortBlocks}（应为 0~1，旧版是数百块）`)
 
-  // 逐样本比对前 1 秒：左右声道必须都是原始正弦（验证半帧不错位）
+  // 逐样本比对：左右声道必须都是原始正弦（验证半帧不错位）。
+  // 跳过前 0.05 秒——工作节点现在有 6ms 防爆音包络，起点是渐入，本来就不该 1:1。
+  const skip = Math.ceil((0.05 * RATE) / BLOCK)
   let maxErr = 0
-  for (let b = 0; b < RATE / BLOCK; b++) {
+  for (let b = skip; b < RATE / BLOCK; b++) {
     for (let i = 0; i < BLOCK; i++) {
       const idx = b * BLOCK + i
       maxErr = Math.max(maxErr, Math.abs(outL[b][i] - expected[idx * 2]), Math.abs(outR[b][i] - expected[idx * 2 + 1]))
     }
   }
-  ok(maxErr < 1e-6, `前 1 秒逐样本误差 ${maxErr.toExponential(2)}（<1e-6 表示左右声道与样本对齐）`)
+  ok(maxErr < 1e-6, `包络稳定后逐样本误差 ${maxErr.toExponential(2)}（<1e-6 表示左右声道与样本对齐）`)
+
+  // 包络本身：起手必须渐入，不能一上来就满幅（那就是爆音）
+  const firstAmp = Math.abs(outL[0][0])
+  const laterAmp = Math.max(...Array.from(outL[3]).map(Math.abs))
+  ok(firstAmp < laterAmp * 0.6, `起手渐入生效：首样本 ${firstAmp.toFixed(4)} < 之后峰值 ${laterAmp.toFixed(4)} 的 60%`)
 }
 
 // ---------- 场景 2：seek 基点 ----------

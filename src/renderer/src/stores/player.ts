@@ -36,6 +36,11 @@ export const MODE_LABELS: Record<PlayMode, string> = {
   smart: '最懂我'
 }
 
+// tick 现在是 60fps，但没说要把 IPC 也抬到 60Hz——
+// 歌词/迷你窗 10Hz 足够（人眼看歌词不要 16ms 精度），顺带省掉 6 倍 IPC。
+let lastIpcAt = 0
+let lastGaplessAt = 0
+
 export const usePlayerStore = defineStore('player', {
   state: () => ({
     queue: [] as TrackRow[],
@@ -47,6 +52,8 @@ export const usePlayerStore = defineStore('player', {
     engine: 'A' as 'A' | 'B',
     mode: 'list' as PlayMode,
     volume: 0.9,
+    /** 引擎B 跳转要重启解码泵，期间声音还没到（UI 据此显示「跳转中」） */
+    seeking: false,
     queueOpen: false,
     playStartedAt: 0,
     swappedThisTrack: false,
@@ -58,17 +65,20 @@ export const usePlayerStore = defineStore('player', {
       engine.onTick = (pos, dur) => {
         this.position = pos
         if (dur) this.duration = dur
-        if (this.current) {
-          // 桌面歌词同步（主进程中继，歌词窗未开时零成本）
-          window.yinxia.sendLyricSync({ trackId: this.current.id, timeMs: Math.round(pos * 1000), playing: this.playing })
-          // Mini 悬浮窗状态
-          window.yinxia.sendMiniState({
-            trackId: this.current.id, title: this.current.title, artist: this.current.artist || '',
-            cover: this.current.cover || '', position: pos, duration: this.duration,
-            playing: this.playing, favorite: !!this.current.favorite
-          })
+        const now = performance.now()
+        // IPC（桌面歌词 + 迷你窗）压到 10Hz
+        if (now - lastIpcAt >= 100) {
+          lastIpcAt = now
+          if (this.current) this.pushStatus(this.current, pos)
         }
-        this.tryGapless()
+        // 无缝衔接检查 10Hz 足够（预载提前 5~6 秒）
+        if (now - lastGaplessAt >= 100) {
+          lastGaplessAt = now
+          this.tryGapless()
+        }
+      }
+      engine.onSeekState = (s) => {
+        this.seeking = s
       }
       engine.onEnded = (completed) => {
         void this.onTrackFinished(completed)
@@ -109,6 +119,21 @@ export const usePlayerStore = defineStore('player', {
         navigator.mediaSession.setActionHandler('previoustrack', () => this.prev())
         navigator.mediaSession.setActionHandler('nexttrack', () => void this.next())
       }
+    },
+
+    /** 把播放态推给桌面歌词/迷你窗（10Hz 节流后调用） */
+    pushStatus(t: TrackRow, pos: number) {
+      window.yinxia.sendLyricSync({ trackId: t.id, timeMs: Math.round(pos * 1000), playing: this.playing })
+      window.yinxia.sendMiniState({
+        trackId: t.id,
+        title: t.title,
+        artist: t.artist || '',
+        cover: t.cover || '',
+        position: pos,
+        duration: this.duration,
+        playing: this.playing,
+        favorite: !!t.favorite
+      })
     },
 
     playTracks(tracks: TrackRow[], startIdx: number) {

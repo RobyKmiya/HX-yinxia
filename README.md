@@ -179,6 +179,42 @@ TTA→FLAC 假报警已由 ffmpeg 仲裁消除。
 实测：狗尿馆删两段 → 保存「回归工程A」→ 撤销标脏 → 从下拉打开还原 2 段并回到「已保存」；
 导出 `.yxproj` 再导入得到同名工程（2 段 / 106.96s / 无缺失片段）。
 
+## 播放能力优化（2026-11-20 第六轮）
+
+先量后改。基线（CDP 实测，119.7 秒 DSD + 5 秒样本）：
+
+| 指标 | 优化前 | 优化后 |
+|---|---|---|
+| 位置刷新率 | **5 Hz**（200ms 定时器） | **60 Hz**（rAF，封顶 60） |
+| 引擎A seek 反映（点→UI 到位） | 128ms（受 tick 拖累） | **11 ms** |
+| DSD seek 真实到位 | 406ms | 458ms（硬件解码决定的底噪，没变） |
+| DSD seek 期间 UI | 立刻跳到目标，声音还在旧位置 | 亮「跳转中」，声音立刻静音 |
+| 暂停时 seek | **会自动开播**（bug） | 保持暂停 |
+| 切歌/暂停 | 波形硬切 → 「咔」声 | 6ms 包络渐入渐出 |
+
+### 改了什么
+
+1. **tick 从 200ms 定时器改成 rAF**（封顶 60fps）。IPC（桌面歌词 + 迷你窗）反而压到 10Hz——
+   歌词不需要 16ms 精度，这样既跟得上耳朵又省掉 6 倍 IPC。
+   后台（最小化）由 125ms 定时器兜底，配合窗口的 `backgroundThrottling: false`。
+2. **引擎B seek 不再放「旧位置的声音」**：先 `play=false` + `reset` 再启动解码泵，
+   等缓冲两包（≈170ms）才出声。旧实现是等 `decode()` 返回才 reset，
+   这期间环形缓冲里上一段的尾巴会继续播出去——实测能听到 0.3~0.5 秒错误位置。
+3. **暂停时 seek 不自动播放**：`playViaB` 有了 `autoplay` 参数，跟着 `this.playing` 走。
+4. **6ms 包络防爆音**：工作节点消费时乘一个线性包络，`play=false` 时 6ms 内降到 0 再停。
+
+### 顺手挖出一个真 bug（第 3 首会卡死）
+
+`swapToPreloaded()` 做无缝换轨时把 `_elActive` 与 `elB` 互换，但 `elA` 指针没跟着更新，
+而 `playViaA()` 又硬编码用 `this.elA`。于是**第一次无缝换轨之后，第三次播放会对着已停用的元素
+等 `canplay`**：声音没了，UI 还在显示「正在播放」，而且不会报错。
+改成「两个元素槽 + `idleEl()` 取空闲槽」的模型；`playViaA` 同时监听 `canplay`/`loadeddata`
+并加 1.2s 兜底，避免某些短 wav/opus 只发 `loadeddata` 时干等。
+
+回归：新增 `scripts/test-player-live.mjs`（9 项，需应用在跑）——连播 3 首引擎A、
+tick ≥30、A seek <300ms、DSD 首声/seek 到位、seek 时亮灯、暂停不自动播。
+外加 `test:worklet`（包络后仍逐样本零误差）、`test:decode`、`smoke` 34 项。
+
 ## M5.2 整体增益 + 铃声模板（2026-11-20 第五轮）
 
 - **`src/shared/audio-filters.mjs`**：`buildAudioFilters()` 统一生成滤镜串，顺序固定为

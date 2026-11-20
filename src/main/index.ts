@@ -120,7 +120,7 @@ function createLyricWindow() {
     skipTaskbar: true,
     alwaysOnTop: true,
     show: false,
-    webPreferences: { preload: join(__dirname, '../preload/index.js') }
+    webPreferences: { preload: join(__dirname, '../preload/index.js'), backgroundThrottling: false }
   })
   lyricWin.setAlwaysOnTop(true, 'screen-saver')
   lyricWin.setVisibleOnAllWorkspaces(true)
@@ -177,7 +177,7 @@ function createMiniWindow() {
     skipTaskbar: true,
     alwaysOnTop: true,
     show: false,
-    webPreferences: { preload: join(__dirname, '../preload/index.js') }
+    webPreferences: { preload: join(__dirname, '../preload/index.js'), backgroundThrottling: false }
   })
   miniWin.setAlwaysOnTop(true, 'floating')
   miniWin.loadFile(join(__dirname, '../renderer/index.html'), { hash: 'mini-window' })
@@ -245,7 +245,10 @@ function createWindow() {
     autoHideMenuBar: true,
     show: false,
     webPreferences: {
-      preload: join(__dirname, '../preload/index.js')
+      preload: join(__dirname, '../preload/index.js'),
+      // 音乐播放器最常被最小化：不关掉节流的话，rAF/定时器会被压到 1Hz，
+      // 无缝衔接的换轨判定和歌词同步都会停摆（声音还在响，界面不动）。
+      backgroundThrottling: false
     }
   })
   win.once('ready-to-show', () => win.show())

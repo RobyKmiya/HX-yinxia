@@ -21,7 +21,8 @@
     "test:wave": "node scripts/test-waveform.mjs",
     "test:clip": "node scripts/test-clip.mjs",
     "postinstall": "node scripts/fix-sqlite-prebuild.mjs || node -e \"process.exit(0)\"",
-    "test:projects": "node scripts/test-projects.mjs"
+    "test:projects": "node scripts/test-projects.mjs",
+    "test:player": "node scripts/test-player-live.mjs"
   },
   "dependencies": {
     "better-sqlite3": "^13.2.0",
