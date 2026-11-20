@@ -144,6 +144,19 @@ export interface YinxiaBridge {
   convertPickDir: () => Promise<string | null>
   convertClearFinished: () => Promise<boolean>
   onConvertProgress: (cb: (job: ConvertJob) => void) => void
+
+  // M5.2 波形
+  wavePeaks: (payload: { path: string; buckets?: number }) => Promise<{
+    ok: boolean
+    reason?: string
+    cached?: boolean
+    peaks?: number[]
+    duration?: number
+    rate?: number
+    buckets?: number
+    ms?: number
+  }>
+  onWaveProgress: (cb: (p: { path: string; progress: number }) => void) => void
 }
 
 export interface ConvertFormat {

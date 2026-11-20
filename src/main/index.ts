@@ -1,7 +1,8 @@
 // 音匣 · 主进程入口（M0 曲库 + M1 播放引擎）
 import { app, BrowserWindow, ipcMain, dialog, Tray, Menu, nativeImage, screen, shell } from 'electron'
 import { join, normalize } from 'node:path'
-import { existsSync, readFileSync, appendFileSync, mkdirSync, statSync, renameSync } from 'node:fs'
+import { existsSync, readFileSync, appendFileSync, mkdirSync, statSync, renameSync, writeFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
 
 // 本机（win32 26200）Chromium 沙箱被系统策略强杀：无 --no-sandbox 时浏览器进程
 // 以 RESULT_CODE_KILLED_BAD_MESSAGE(3) 退出，实测 --no-sandbox 可用（2026-11-20）。
@@ -12,6 +13,8 @@ const DATA_DIR = app.isPackaged
   ? join(app.getPath('exe'), '..', 'data')
   : join(app.getAppPath(), 'data')
 const COVERS_DIR = join(DATA_DIR, 'covers')
+const PEAKS_DIR = join(DATA_DIR, 'peaks') // 波形峰值缓存（DSD 一首首次要 2~11 秒，必须缓存）
+const peaksMem = new Map<string, any>()
 
 // 调试端口支持文件触发（data/cdp-port），便于从资源管理器等无法传参的环境启动验收
 try {
@@ -40,6 +43,7 @@ import { batchFavorite, batchRating, removeTracks, statsSummary } from './core/b
 import { exportM3U, exportM3UCopy, importM3U } from './core/m3u.mjs'
 import { autoPairLyrics, parseLyricText } from './core/lyrics.mjs'
 import { FORMATS, formatOf, convertOne, outputPathFor, verifyLossless, fileSize } from './core/convert.mjs'
+import { computePeaks } from './core/waveform.mjs'
 import { parseFile as parseAudioMeta } from 'music-metadata'
 
 // 启动取证日志（无论从 shell/资源管理器/快捷方式启动都可查）
@@ -801,6 +805,56 @@ function registerIpc() {
     }
     db.prepare("DELETE FROM jobs WHERE kind='convert' AND status IN ('done','error','canceled')").run()
     return true
+  })
+
+  // ---- M5.2 剪辑工作台：波形 ----
+  ipcMain.handle('wave:peaks', async (e, payload) => {
+    const file = String(payload?.path || '')
+    const buckets = Math.min(8000, Math.max(200, Number(payload?.buckets) || 1600))
+    if (!file || !existsSync(file)) return { ok: false, reason: '文件不存在' }
+    const st = statSync(file)
+    const key = createHash('sha1').update(`${file}|${st.size}|${st.mtimeMs}|${buckets}`).digest('hex').slice(0, 20)
+    const cacheFile = join(PEAKS_DIR, key + '.json')
+
+    if (peaksMem.has(key)) return { ok: true, cached: true, ...peaksMem.get(key) }
+    if (existsSync(cacheFile)) {
+      try {
+        const data = JSON.parse(readFileSync(cacheFile, 'utf8'))
+        peaksMem.set(key, data)
+        return { ok: true, cached: true, ...data }
+      } catch {
+        /* 缓存坏了就重算 */
+      }
+    }
+
+    const row = db.prepare('SELECT duration_s FROM tracks WHERE path=?').get(file) as any
+    const send = (ch: string, p: any) => {
+      if (!e.sender.isDestroyed()) e.sender.send(ch, p)
+    }
+    let lastEmit = 0
+    const res = await computePeaks(ffmpegPath(), file, {
+      buckets,
+      durationSec: row?.duration_s || null,
+      onProgress: (p) => {
+        const now = Date.now()
+        if (now - lastEmit > 150) {
+          lastEmit = now
+          send('wave:progress', { path: file, progress: p })
+        }
+      }
+    })
+    if (!res.peaks.length) return { ok: false, reason: res.error || '解析失败' }
+    send('wave:progress', { path: file, progress: 1 })
+    const data = { peaks: res.peaks, duration: res.duration, rate: res.rate, buckets: res.buckets, ms: res.ms }
+    peaksMem.set(key, data)
+    try {
+      mkdirSync(PEAKS_DIR, { recursive: true })
+      writeFileSync(cacheFile, JSON.stringify(data), 'utf8')
+    } catch (err) {
+      bootLog('wave: 写缓存失败 ' + (err as Error).message)
+    }
+    bootLog(`wave: 峰值 ${file.split(/[\\/]/).pop()} ${res.buckets}点 ${res.ms}ms`)
+    return { ok: true, cached: false, ...data }
   })
 
   // ---- M2：视图 / 歌单 / 批量 / M3U8 ----

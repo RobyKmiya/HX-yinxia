@@ -68,6 +68,51 @@
 实测：DSD 117s → FLAC 24/48 时长/位深/元数据/封面(125KB)全对；→ MP3 320k 4.6MB 封面在；
 TTA→FLAC 假报警已由 ffmpeg 仲裁消除。
 
+## M5.2 剪辑工作台 · wavesurfer 评估结论（2026-11-20）
+
+结论先给：**不要让 wavesurfer 自己 decode，改成「主进程 ffmpeg 取峰值 → UI 静态渲染」**。
+
+### 实测数据
+
+| 对象 | 文件 | 峰值提取耗时 | 说明 |
+|---|---|---|---|
+| 5s TTA/FLAC | 0.1MB | 106~119ms | 主要是 ffmpeg 启动开销 |
+| 10 分钟 MP3 | 14MB | 860ms | 普通格式约 1.4ms/秒音频 |
+| 117s DSD128 | 157MB | 1767~2199ms | 约 16~19ms/秒音频 |
+| 481s DSD128 | 647MB | 9.3~9.7s | 同上比例 |
+| 550s DSD128 | 740MB | 11.0s | 全库最长 |
+
+点密度（800/1600/4000）对耗時**没有影响**——瓶颈是 DSD 1-bit 解码本身（约 52 倍速）。
+换采样率（8k/2k/800Hz）、加线程、soxr 都不能加速（soxr 还会因 5.6MHz 比率超限直接报错）。
+
+渲染侧（wavesurfer v8，1600 点，容器约 700px）：
+
+| 操作 | 耗时 |
+|---|---|
+| 首次渲染 | 10ms |
+| 缓存命中后整块加载 | 2ms（取数）+ 2ms（渲染） |
+| 缩放（0 → 80px/s） | 8ms |
+| 拖拽/添加选区 | 17ms |
+| 渲染进程 JS 堆（481s 曲目已载入） | 9.5MB |
+
+### 为什么不用 decodeAudioData
+
+- DSD/APE/WMA 浏览器根本解不了（引擎B 存在的理由）。
+- 即使能解，481 秒立体声要一条 481×48000×2×4 ≈ **184MB** 的 AudioBuffer（按 48k 立体声 f32 推算，非实测）；
+  我们的方案常驻 1600 点 × 4B ≈ **6.4KB**，实测 JS 堆 9.5MB。
+
+### 落地形态
+
+- `src/main/core/waveform.mjs`：`computePeaks()` 用 ffmpeg 降采样到 8kHz 单声道流式分桶
+  （FFmpeg 进程解 DSD，内存常数级），支持进度回调。
+- 主进程 `wave:peaks`：按 `path+size+mtime+buckets` 做 sha1 缓存到 `data/peaks/*.json`，
+  内存 + 磁盘两级；首次慢、之后 2ms。
+- `ClipPanel.vue`：wavesurfer 只吃 `peaks + duration`（`peaks` 模式不解码），
+  regions 插件负责拖拽选区；面板底部直接显示「点数 / 取数耗时 / 渲染耗时 / 选区」，方便继续评估。
+
+⚠️ 已知未做：试听选区需要把 PCM 泵接到剪辑台（点按钮会提示，不会假装能播）；导出、淡入淡出、
+多段拼接、撤销栈都在下一轮。回归：`npm run test:wave`（13 项）。
+
 ## 运行与安装（本机策略必读）
 
 **本机拦截未签名 exe**：Electron 从 `D:\DSH\yinxia` 等工程路径无法启动（段错误）。放行位是 `C:\Users\Administrator\AppData\Local\<应用名>\`（与画匣/影匣同款布局）。因此：

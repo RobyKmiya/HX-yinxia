@@ -3,6 +3,7 @@ import { computed, onMounted, ref, watch } from 'vue'
 import { useLibraryStore, SORT_LABELS } from './stores/library'
 import { usePlayerStore, MODE_LABELS } from './stores/player'
 import ConvertPanel from './ConvertPanel.vue'
+import ClipPanel from './ClipPanel.vue'
 import type { TrackRow } from './types'
 
 const store = useLibraryStore()
@@ -139,6 +140,8 @@ function switchNav(item: { key: string; label: string }) {
     if (store.showPlaylistList) activeNav.value = 'playlist'
   } else if (item.key === 'convert') {
     // 不清空选择：转换中心要靠「曲库里选好的那几首」
+    store.message = ''
+  } else if (item.key === 'clip') {
     store.message = ''
   } else if (item.key === 'settings') {
     store.context = 'settings'
@@ -443,7 +446,7 @@ watch(activeLyricIdx, (i) => {
       </div>
 
       <div class="content-wrap">
-        <section class="content" v-show="activeNav !== 'convert'">
+        <section class="content" v-show="activeNav !== 'convert' && activeNav !== 'clip'">
           <!-- 设置视图（M4：背景 + 桌面歌词样式） -->
           <div v-if="store.context === 'settings'" class="settings-view">
             <div class="set-block">
@@ -603,6 +606,11 @@ watch(activeLyricIdx, (i) => {
         <!-- M5.1 转换中心 -->
         <section v-if="activeNav === 'convert'" class="content">
           <ConvertPanel />
+        </section>
+
+        <!-- M5.2 剪辑工作台 -->
+        <section v-if="activeNav === 'clip'" class="content">
+          <ClipPanel />
         </section>
 
         <!-- 右侧面板：队列 / 歌词 -->

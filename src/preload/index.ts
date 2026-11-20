@@ -101,6 +101,10 @@ contextBridge.exposeInMainWorld('yinxia', {
   convertClearFinished: () => ipcRenderer.invoke('convert:clear-finished'),
   onConvertProgress: (cb) => ipcRenderer.on('convert:progress', (_e, job) => cb(job)),
 
+  // M5.2 剪辑：波形
+  wavePeaks: (payload) => ipcRenderer.invoke('wave:peaks', payload),
+  onWaveProgress: (cb) => ipcRenderer.on('wave:progress', (_e, p) => cb(p)),
+
   onScanProgress: (cb) => ipcRenderer.on('scan:progress', (_e, p) => cb(p)),
   onScanDone: (cb) => ipcRenderer.on('scan:done', (_e, r) => cb(r)),
   onLibraryEvent: (cb) => ipcRenderer.on('library:event', (_e, ev) => cb(ev))

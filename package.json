@@ -18,6 +18,7 @@
     "test:worklet": "node scripts/test-worklet.mjs",
     "test:decode": "node scripts/test-decode-args.mjs",
     "test:convert": "node scripts/test-convert.mjs",
+    "test:wave": "node scripts/test-waveform.mjs",
     "postinstall": "node scripts/fix-sqlite-prebuild.mjs || node -e \"process.exit(0)\""
   },
   "dependencies": {
@@ -25,7 +26,8 @@
     "chokidar": "^4.0.3",
     "music-metadata": "^11.0.0",
     "pinia": "^3.0.3",
-    "vue": "^3.5.17"
+    "vue": "^3.5.17",
+    "wavesurfer.js": "^8.1.0"
   },
   "optionalDependencies": {
     "ffmpeg-static": "^5.2.0"
