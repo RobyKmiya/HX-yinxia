@@ -180,6 +180,8 @@ export interface YinxiaBridge {
     channels?: number | null
     fadeIn?: number
     fadeOut?: number
+    gainDb?: number
+    tag?: string
     outDir?: string | null
     autoImport?: boolean
   }) => Promise<{ ok: boolean; error?: string; outPath?: string; size?: number; imported?: number }>
@@ -194,6 +196,8 @@ export interface YinxiaBridge {
     channels?: number | null
     fadeIn?: number
     fadeOut?: number
+    gainDb?: number
+    tag?: string
     outDir?: string | null
     autoImport?: boolean
   }) => Promise<{ ok: boolean; error?: string; outPath?: string; size?: number; imported?: number; duration?: number; segments?: number }>

@@ -6,6 +6,7 @@
 import { spawn } from 'node:child_process'
 import { existsSync, statSync } from 'node:fs'
 import { FORMATS, formatOf } from './convert.mjs'
+import { buildAudioFilters, clampGain, clampRingtoneRange, RINGTONE_PRESET } from '../../shared/audio-filters.mjs'
 
 /** 试听解码上限（秒）：120 秒 48k 立体声 f32 ≈ 46MB，超过就没意义了 */
 export const PREVIEW_LIMIT_SEC = 120
@@ -81,10 +82,10 @@ export function buildClipArgs(o) {
   const fmt = formatOf(o.format)
   if (!fmt) throw new Error(`不支持的目标格式：${o.format}`)
   const start = Math.max(0, Number(o.start) || 0)
-  const end = Math.max(start, Number(o.end) || 0)
+  const endRaw = Math.max(start, Number(o.end) || 0)
+  // 铃声模板在核心层就截到 40 秒，UI 与 IPC 不用各写一遍
+  const end = o.tag === RINGTONE_PRESET.tag ? clampRingtoneRange(start, endRaw)[1] : endRaw
   const dur = Math.max(0.01, end - start)
-  const fadeIn = Math.min(Math.max(0, Number(o.fadeIn) || 0), dur / 2)
-  const fadeOut = Math.min(Math.max(0, Number(o.fadeOut) || 0), dur / 2)
 
   const args = ['-v', 'error', '-nostats', '-progress', 'pipe:1', '-y']
   args.push('-ss', String(start), '-i', o.input, '-t', String(dur))
@@ -113,10 +114,9 @@ export function buildClipArgs(o) {
   }
 
   // 淡入淡出（在输出时间轴上做）
-  const filters = []
-  if (fadeIn > 0) filters.push(`afade=t=in:st=0:d=${fadeIn.toFixed(3)}`)
-  if (fadeOut > 0) filters.push(`afade=t=out:st=${(dur - fadeOut).toFixed(3)}:d=${fadeOut.toFixed(3)}`)
-  if (filters.length) args.push('-af', filters.join(','))
+  // 增益 + 淡入淡出（顺序：先增益再淡化，见 shared/audio-filters.mjs 的说明）
+  const af = buildAudioFilters({ gainDb: o.gainDb || 0, fadeIn: o.fadeIn || 0, fadeOut: o.fadeOut || 0, total: dur })
+  if (af) args.push('-af', af)
 
   if (o.withCover !== false && fmt.cover) args.push('-c:v', 'copy', '-disposition:v', 'attached_pic')
   if (fmt.ext === 'mp3') args.push('-id3v2_version', '3')

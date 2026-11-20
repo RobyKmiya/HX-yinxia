@@ -6,7 +6,8 @@
 import { spawn } from 'node:child_process'
 import { existsSync, statSync } from 'node:fs'
 import { formatOf } from './convert.mjs'
-import { totalDuration } from '../../shared/timeline.mjs'
+import { totalDuration, clampTimeline } from '../../shared/timeline.mjs'
+import { buildAudioFilters, RINGTONE_MAX_SEC, RINGTONE_PRESET } from '../../shared/audio-filters.mjs'
 
 const SAMPLE_FMT = {
   flac: { 16: 's16', 24: 's32' },
@@ -40,12 +41,14 @@ export function buildTimelineArgs(o) {
   })
 
   const total = totalDuration(segs)
-  const fadeIn = Math.min(Math.max(0, Number(o.fadeIn) || 0), total / 2)
-  const fadeOut = Math.min(Math.max(0, Number(o.fadeOut) || 0), total / 2)
-  const fades = []
-  if (fadeIn > 0) fades.push('afade=t=in:st=0:d=' + fadeIn.toFixed(3))
-  if (fadeOut > 0) fades.push('afade=t=out:st=' + (total - fadeOut).toFixed(3) + ':d=' + fadeOut.toFixed(3))
-  const fadeChain = fades.length ? ',' + fades.join(',') : ''
+  // 拼接后再统一做增益/淡化（作用于整条成品，而不是每段各自淡）
+  const af = buildAudioFilters({
+    gainDb: o.gainDb || 0,
+    fadeIn: o.fadeIn || 0,
+    fadeOut: o.fadeOut || 0,
+    total
+  })
+  const fadeChain = af ? ',' + af : ''
 
   chains.push(labels.join('') + 'concat=n=' + segs.length + ':v=0:a=1' + fadeChain + '[out]')
   args.push('-filter_complex', chains.join(';'), '-map', '[out]')
@@ -76,8 +79,10 @@ export function buildTimelineArgs(o) {
 export function exportTimeline(ffmpegPath, opts, { onProgress, onSpawn } = {}) {
   return new Promise((resolve) => {
     if (!ffmpegPath || !existsSync(ffmpegPath)) return resolve({ ok: false, error: 'ffmpeg 不存在' })
-    const segs = (opts.segments || []).filter((s) => existsSync(s.path))
+    let segs = (opts.segments || []).filter((s) => existsSync(s.path))
     if (!segs.length) return resolve({ ok: false, error: '编辑轨里没有可用片段' })
+    // 铃声模板：整条截到 40 秒（截断也在核心层做，避免 UI/IPC 各拦一遍）
+    if (opts.tag === RINGTONE_PRESET.tag) segs = clampTimeline(segs, RINGTONE_MAX_SEC)
     const total = totalDuration(segs)
     let args
     try {

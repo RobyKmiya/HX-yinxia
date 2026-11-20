@@ -879,8 +879,10 @@ function registerIpc() {
     if (!file || !existsSync(file)) return { ok: false, error: '源文件不存在' }
     const start = Number(p.start) || 0
     const end = Number(p.end) || 0
+    const tag = String(p.tag || '剪辑')
+    // 铃声模板的 40 秒截断在 core（buildClipArgs）里做，这里不再重复
     if (end - start < 0.05) return { ok: false, error: '选区太短（至少 0.05 秒）' }
-    const output = clipOutputPath(file, String(p.format || 'mp3'), p.outDir || null)
+    const output = clipOutputPath(file, String(p.format || 'mp3'), p.outDir || null, { tag })
     const send = (ch: string, d: any) => {
       if (!e.sender.isDestroyed()) e.sender.send(ch, d)
     }
@@ -900,6 +902,8 @@ function registerIpc() {
         channels: p.channels ?? null,
         fadeIn: p.fadeIn ?? 0,
         fadeOut: p.fadeOut ?? 0,
+        gainDb: p.gainDb ?? 0,
+        tag,
         withCover: p.withCover !== false
       },
       {
@@ -947,7 +951,7 @@ function registerIpc() {
       if (!existsSync(s.path)) return { ok: false, error: '片段源文件不存在：' + s.path.split(/[\\/]/).pop() }
     }
     const base = segments[0].path
-    const tag = segments.length > 1 ? '拼接' : '剪辑'
+    const tag = String(p.tag || (segments.length > 1 ? '拼接' : '剪辑'))
     const output = clipOutputPath(base, String(p.format || 'mp3'), p.outDir || null, { tag })
     const send = (ch: string, d: any) => {
       if (!e.sender.isDestroyed()) e.sender.send(ch, d)
@@ -965,7 +969,8 @@ function registerIpc() {
         sampleRate: p.sampleRate ?? null,
         channels: p.channels ?? null,
         fadeIn: p.fadeIn ?? 0,
-        fadeOut: p.fadeOut ?? 0
+        fadeOut: p.fadeOut ?? 0,
+        gainDb: p.gainDb ?? 0
       },
       {
         onProgress: (v) => {

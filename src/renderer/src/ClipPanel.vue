@@ -1,11 +1,12 @@
 <!-- 音匣 · 剪辑工作台（M5.2：波形 · 选区 · 试听 · 删除选区 · 多段拼接 · 撤销重做） -->
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, shallowRef } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import WaveSurfer from 'wavesurfer.js'
 import RegionsPlugin from 'wavesurfer.js/dist/plugins/regions.esm.js'
 import { useLibraryStore } from './stores/library'
 import { usePlayerStore } from './stores/player'
 import { appendSegment, clampTimeline, deleteRange, removeSegment, totalDuration } from '../../shared/timeline.mjs'
+import { GAIN_MAX, GAIN_MIN, RINGTONE_MAX_SEC, RINGTONE_PRESET, clampGain, gainToLinear } from '../../shared/audio-filters.mjs'
 import type { ConvertFormat } from './types'
 
 type Seg = { path: string; title?: string; start: number; end: number }
@@ -43,6 +44,7 @@ const preWhat = ref<'sel' | 'tl'>('sel')
 const loopOn = ref(true)
 let audioCtx: AudioContext | null = null
 let srcNode: AudioBufferSourceNode | null = null
+let gainNode: GainNode | null = null
 let previewStart = 0
 let playheadTimer = 0
 let previewDur = 0
@@ -55,6 +57,7 @@ const expBitDepth = ref<number | null>(null)
 const expSampleRate = ref<number | null>(null)
 const fadeIn = ref(0)
 const fadeOut = ref(1)
+const gainDb = ref(0)
 const autoImport = ref(true)
 const exporting = ref(false)
 const expProgress = ref(0)
@@ -176,7 +179,8 @@ async function saveProj() {
       bitDepth: expBitDepth.value,
       sampleRate: expSampleRate.value,
       fadeIn: fadeIn.value,
-      fadeOut: fadeOut.value
+      fadeOut: fadeOut.value,
+      gainDb: gainDb.value
     }
   })
   if (!r.ok || !r.project) {
@@ -220,6 +224,7 @@ async function openProj(id: number) {
     if (p.opts.sampleRate != null) expSampleRate.value = p.opts.sampleRate
     if (p.opts.fadeIn != null) fadeIn.value = p.opts.fadeIn
     if (p.opts.fadeOut != null) fadeOut.value = p.opts.fadeOut
+    if (p.opts.gainDb != null) gainDb.value = p.opts.gainDb
   }
   savedSnap.value = snap()
   note.value = `已打开工程「${p.name}」：${p.segCount} 段 / ${(p.total / 60).toFixed(1)} 分`
@@ -378,6 +383,7 @@ function stopPreview() {
     srcNode?.disconnect()
   } catch {}
   srcNode = null
+  gainNode = null
   try {
     audioCtx?.close()
   } catch {}
@@ -476,10 +482,15 @@ async function playInterleaved(what: 'sel' | 'tl') {
     const node = ctx.createBufferSource()
     node.buffer = buf
     node.loop = loopOn.value
-    node.connect(ctx.destination)
+    // 试听就按导出的增益走，听到什么就导出什么
+    const g = ctx.createGain()
+    g.gain.value = gainToLinear(gainDb.value)
+    node.connect(g)
+    g.connect(ctx.destination)
     node.start()
     audioCtx = ctx
     srcNode = node
+    gainNode = g
     previewDur = buf.duration
     previewStart = ctx.currentTime
     prePlaying.value = true
@@ -504,12 +515,66 @@ function toggleLoop() {
   if (srcNode) srcNode.loop = loopOn.value
 }
 
+// 拖动增益时试听立刻跟着变（不必停掉重播）
+watch(gainDb, (v) => {
+  if (gainNode) gainNode.gain.value = gainToLinear(v)
+})
+
 // ---- 导出 ----
 function reportExport(r: any) {
   const nm = (r.outPath || '').split(/[\\/]/).pop()
   const seg = r.segments ? ` · ${r.segments} 段 / ${(r.duration || 0).toFixed(1)}s` : ''
   expResult.value = `已导出 ${nm} · ${((r.size || 0) / 1024).toFixed(0)}KB${seg}${r.imported ? ` · 已入库 ${r.imported} 首` : ''}`
   if (r.imported) void store.load()
+}
+
+/**
+ * 铃声模板：≤40s + 自动淡入淡出 + MP3 320k。
+ * 有选区就用选区（超出 40s 截前 40s），没选区就用编辑轨前 40s。
+ */
+async function exportRingtone() {
+  if (!track.value || exporting.value) return
+  expFormat.value = RINGTONE_PRESET.format
+  applyExportDefaults()
+  expBitrate.value = RINGTONE_PRESET.bitrate
+  fadeIn.value = RINGTONE_PRESET.fadeIn
+  fadeOut.value = RINGTONE_PRESET.fadeOut
+
+  const segs = sel.value
+    ? [
+        {
+          path: track.value.path,
+          title: track.value.title,
+          start: sel.value.start,
+          end: Math.min(sel.value.end, sel.value.start + RINGTONE_MAX_SEC)
+        }
+      ]
+    : (clampTimeline(timeline.value, RINGTONE_MAX_SEC) as Seg[])
+  if (!segs.length) {
+    note.value = '先选一段（或让编辑轨里有内容）'
+    return
+  }
+  const dur = totalDuration(segs)
+  exporting.value = true
+  expProgress.value = 0
+  expResult.value = ''
+  note.value = `铃声模板：${dur.toFixed(1)}s · MP3 320k · 淡入 ${RINGTONE_PRESET.fadeIn}s / 淡出 ${RINGTONE_PRESET.fadeOut}s`
+  const r = await window.yinxia.clipTimelineExport({
+    segments: segs.map((s) => ({ path: s.path, title: s.title, start: s.start, end: s.end })),
+    format: RINGTONE_PRESET.format,
+    bitrate: RINGTONE_PRESET.bitrate,
+    fadeIn: RINGTONE_PRESET.fadeIn,
+    fadeOut: RINGTONE_PRESET.fadeOut,
+    gainDb: gainDb.value,
+    tag: RINGTONE_PRESET.tag,
+    autoImport: autoImport.value
+  })
+  exporting.value = false
+  if (!r.ok) {
+    error.value = r.error || '铃声导出失败'
+    return
+  }
+  reportExport(r)
 }
 
 async function doExportTimeline() {
@@ -526,6 +591,7 @@ async function doExportTimeline() {
     sampleRate: expSampleRate.value,
     fadeIn: fadeIn.value,
     fadeOut: fadeOut.value,
+    gainDb: gainDb.value,
     autoImport: autoImport.value
   })
   exporting.value = false
@@ -536,8 +602,7 @@ async function doExportTimeline() {
   reportExport(r)
 }
 
-async function doExportSel() {
-  if (!sel.value || !track.value || exporting.value) return
+async function doExportSel() {  if (!sel.value || !track.value || exporting.value) return
   if (selDur.value < 0.05) {
     note.value = '选区太短'
     return
@@ -556,6 +621,7 @@ async function doExportSel() {
     sampleRate: expSampleRate.value,
     fadeIn: fadeIn.value,
     fadeOut: fadeOut.value,
+    gainDb: gainDb.value,
     autoImport: autoImport.value
   })
   exporting.value = false
@@ -716,6 +782,9 @@ const candidates = computed(() => {
           <input class="cl-num" type="number" min="0" max="10" step="0.1" v-model.number="fadeIn" /> s
           <span class="cl-label" style="margin-left: 8px">淡出</span>
           <input class="cl-num" type="number" min="0" max="10" step="0.1" v-model.number="fadeOut" /> s
+          <span class="cl-label" style="margin-left: 8px">增益</span>
+          <input class="cl-num" type="number" :min="GAIN_MIN" :max="GAIN_MAX" step="0.5" v-model.number="gainDb" /> dB
+          <span class="cl-hint dim" v-if="gainDb > 0">正向增益可能削顶</span>
           <label class="cl-check" style="margin-left: 10px"><input type="checkbox" v-model="autoImport" /> 导出后入库</label>
         </div>
         <div class="cl-op-row">
@@ -725,7 +794,11 @@ const candidates = computed(() => {
           <button class="btn ghost" :disabled="!timeline.length || exporting" @click="doExportTimeline">
             {{ exporting ? '导出中…' : `导出编辑轨（${timeline.length} 段 / ${(tlDur / 60).toFixed(1)} 分）` }}
           </button>
+          <button class="btn ghost" :disabled="(!sel && !timeline.length) || exporting" @click="exportRingtone">
+            🔔 铃声模板
+          </button>
         </div>
+        <div class="cl-hint">铃声模板：≤{{ RINGTONE_MAX_SEC }}s + 自动淡入淡出 + MP3 320k，命名 <b>原曲名_铃声n</b>。</div>
         <div class="cl-hint">命名：单段 <b>原曲名_剪辑n</b>，多段 <b>原曲名_拼接n</b>（原曲名取第一段）。</div>
         <div v-if="exporting" class="cl-bar"><div class="cl-bar-fill" :style="{ width: Math.round(expProgress * 100) + '%' }" /></div>
         <div v-if="expResult" class="cl-ok">{{ expResult }}</div>

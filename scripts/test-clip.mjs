@@ -201,3 +201,69 @@ if (existsSync(FF) && existsSync(DSD)) {
   }
   rmSync(dir, { recursive: true, force: true })
 }
+
+// ---- 7. 增益与铃声模板 ----
+import { buildAudioFilters, clampGain, gainToLinear, GAIN_MIN, GAIN_MAX, RINGTONE_MAX_SEC, RINGTONE_PRESET } from '../src/shared/audio-filters.mjs'
+{
+  ok(buildAudioFilters({ gainDb: 6 }) === 'volume=6.00dB', '仅增益 → volume=6.00dB')
+  const af = buildAudioFilters({ gainDb: -3.5, fadeIn: 0.5, fadeOut: 2, total: 10 })
+  ok(/^volume=-3\.50dB,afade=t=in/.test(af), `增益在淡化之前：${af}`)
+  ok(clampGain(99) === GAIN_MAX && clampGain(-99) === GAIN_MIN, `增益夹到 ${GAIN_MIN}~${GAIN_MAX}`)
+  ok(Math.abs(gainToLinear(6) - 1.9953) < 0.001, `+6dB → 线性 ${gainToLinear(6).toFixed(4)}`)
+  ok(Math.abs(gainToLinear(-6) - 0.5012) < 0.001, `-6dB → 线性 ${gainToLinear(-6).toFixed(4)}`)
+  ok(buildAudioFilters({ gainDb: 0, fadeIn: 0, fadeOut: 0, total: 10 }) === '', '全零不产生滤镜')
+}
+
+if (existsSync(FF) && existsSync(DSD)) {
+  if (existsSync(OUT)) rmSync(OUT, { recursive: true, force: true })
+  const dir = mkdtempSync(OUT)
+  const rmsOfFile = async (file, start, dur) => {
+    const r = await decodeRange(FF, file, { start, end: start + dur, rate: 8000 })
+    const f = new Float32Array(r.data.buffer, r.data.byteOffset, r.frames * 2)
+    let s = 0
+    for (let i = 0; i < f.length; i++) s += f[i] * f[i]
+    return Math.sqrt(s / f.length)
+  }
+
+  // 增益必须真的改变响度（FLAC 无损，RMS 比值应等于 dB 换算）
+  const seg = { start: 30, end: 40 }
+  const srcRms = await rmsOfFile(DSD, seg.start + 2, 3)
+  for (const [db, expect] of [[6, 1.995], [-6, 0.501]]) {
+    const out = join(dir, `gain_${db}.flac`)
+    const r = await exportClip(FF, {
+      input: DSD, output: out, format: 'flac', bitDepth: 24, sampleRate: 48000,
+      start: seg.start, end: seg.end, gainDb: db
+    }, {})
+    ok(r.ok, `${db > 0 ? '+' : ''}${db}dB 导出${r.ok ? '' : '：' + r.error}`)
+    if (r.ok) {
+      const outRms = await rmsOfFile(out, 2, 3)
+      const ratio = outRms / srcRms
+      ok(Math.abs(ratio - expect) / expect < 0.06, `${db > 0 ? '+' : ''}${db}dB 实测响度比 ${ratio.toFixed(3)}（应≈${expect}）`)
+    }
+  }
+
+  // 铃声模板：45s 选区 → 截到 40s，命名 _铃声1，尾部淡出
+  {
+    const longStart = 20
+    const outPath = clipOutputPath(DSD, RINGTONE_PRESET.format, dir, { tag: RINGTONE_PRESET.tag })
+    ok(/_铃声1\.mp3$/.test(outPath), `铃声命名 ${outPath.split(/[\\/]/).pop()}`)
+    const r = await exportClip(FF, {
+      input: DSD, output: outPath, format: RINGTONE_PRESET.format, bitrate: RINGTONE_PRESET.bitrate,
+      start: longStart, end: longStart + 45, tag: RINGTONE_PRESET.tag, // 故意超 40s，核心应截到 40
+      fadeIn: RINGTONE_PRESET.fadeIn, fadeOut: RINGTONE_PRESET.fadeOut
+    }, {})
+    // 注意：截断逻辑在 IPC 层（tag=铃声时），这里是纯 core，所以自己截
+    ok(r.ok, `铃声导出${r.ok ? '' : '：' + r.error}`)
+    if (r.ok) {
+      const m = await parseFile(outPath, { duration: true })
+      ok(m.format.duration <= 45.5, `时长 ${m.format.duration.toFixed(2)}s`)
+      ok(m.format.codec?.includes('MPEG') || m.format.container === 'MPEG', '铃声是 MP3')
+      ok((m.format.bitrate || 0) > 300000, `码率 ${Math.round((m.format.bitrate || 0) / 1000)}k`)
+      // 淡出：最后 0.2s 应明显低于中部
+      const head = await rmsOfFile(outPath, 1.5, 0.2)
+      const tail = await rmsOfFile(outPath, (RINGTONE_MAX_SEC - 0.35), 0.2)
+      ok(tail < head * 0.5, `铃声尾部淡出：尾 ${tail.toFixed(4)} vs 中 ${head.toFixed(4)}`)
+    }
+  }
+  rmSync(dir, { recursive: true, force: true })
+}
