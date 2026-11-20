@@ -1,0 +1,256 @@
+// 音匣 · 播放状态（队列/模式/统计/无缝衔接编排）
+import { defineStore } from 'pinia'
+import type { PlayMode, TrackRow } from './types'
+import { engine, engineForFormat } from '../audio/engine'
+
+function affinity(t: TrackRow): number {
+  const now = Date.now()
+  const rating = ((t.rating || 0) / 10) * 0.4
+  const fav = (t.favorite ? 1 : 0) * 0.2
+  const plays = (Math.min(t.playCount || 0, 50) / 50) * 0.2
+  let rec = 0
+  if (t.lastPlayedAt) {
+    const days = (now - Date.parse(t.lastPlayedAt)) / 86400000
+    rec = Math.max(0, 1 - days / 30) * 0.2
+  }
+  return rating + fav + plays + rec + 0.05 // 底权，避免 0 权曲目永不命中
+}
+
+function weightedPick(rows: TrackRow[], excludeIdx: number): number {
+  const weights = rows.map((r, i) => (i === excludeIdx ? 0 : affinity(r)))
+  const total = weights.reduce((a, b) => a + b, 0)
+  if (total <= 0) return rows.length ? (excludeIdx + 1) % rows.length : -1
+  let x = Math.random() * total
+  for (let i = 0; i < rows.length; i++) {
+    x -= weights[i]
+    if (x <= 0) return i
+  }
+  return rows.length - 1
+}
+
+export const MODE_LABELS: Record<PlayMode, string> = {
+  order: '顺序',
+  list: '列表循环',
+  one: '单曲循环',
+  random: '随机',
+  smart: '最懂我'
+}
+
+export const usePlayerStore = defineStore('player', {
+  state: () => ({
+    queue: [] as TrackRow[],
+    index: -1,
+    current: null as TrackRow | null,
+    playing: false,
+    position: 0,
+    duration: 0,
+    engine: 'A' as 'A' | 'B',
+    mode: 'list' as PlayMode,
+    volume: 0.9,
+    queueOpen: false,
+    playStartedAt: 0,
+    swappedThisTrack: false,
+    preloadedFor: -1
+  }),
+  actions: {
+    init() {
+      engine.onTick = (pos, dur) => {
+        this.position = pos
+        if (dur) this.duration = dur
+        if (this.current) {
+          // 桌面歌词同步（主进程中继，歌词窗未开时零成本）
+          window.yinxia.sendLyricSync({ trackId: this.current.id, timeMs: Math.round(pos * 1000), playing: this.playing })
+          // Mini 悬浮窗状态
+          window.yinxia.sendMiniState({
+            trackId: this.current.id, title: this.current.title, artist: this.current.artist || '',
+            cover: this.current.cover || '', position: pos, duration: this.duration,
+            playing: this.playing, favorite: !!this.current.favorite
+          })
+        }
+        this.tryGapless()
+      }
+      engine.onEnded = (completed) => {
+        void this.onTrackFinished(completed)
+      }
+      engine.onEngineChange = (m) => {
+        this.engine = m
+      }
+      engine.setVolume(this.volume)
+      window.yinxia.onTrayAction((a) => {
+        if (a === 'toggle') void this.toggle()
+        else if (a === 'next') void this.next()
+        else if (a === 'prev') this.prev()
+      })
+      // 系统媒体控制（SMTC）
+      if ('mediaSession' in navigator) {
+        navigator.mediaSession.setActionHandler('play', () => void this.toggle())
+        navigator.mediaSession.setActionHandler('pause', () => void this.toggle())
+        navigator.mediaSession.setActionHandler('previoustrack', () => this.prev())
+        navigator.mediaSession.setActionHandler('nexttrack', () => void this.next())
+      }
+    },
+
+    playTracks(tracks: TrackRow[], startIdx: number) {
+      this.queue = tracks
+      this.index = startIdx
+      void this.startCurrent(0)
+    },
+
+    async startCurrent(seekSec = 0) {
+      const t = this.queue[this.index]
+      if (!t) return
+      // 记上一曲的收听统计
+      if (this.current && this.playStartedAt) {
+        void window.yinxia.playEnd(this.current.id, Math.round(this.position * 1000), false)
+      }
+      this.current = t
+      this.duration = t.duration || 0
+      this.position = seekSec
+      this.swappedThisTrack = false
+      this.preloadedFor = -1
+      if (!t.duration) {
+        // 无时长（如 TTA 兜底入库）：播放前用 ffmpeg 补测
+        const d = await window.yinxia.probeDuration(t.path).catch(() => null)
+        if (d) {
+          this.duration = d
+          engine.duration = d
+        }
+      }
+      try {
+        await engine.play(t, seekSec)
+        this.playing = true
+        this.playStartedAt = Date.now()
+        window.yinxia.sendLyricTrack({ trackId: t.id, title: t.title, artist: t.artist || '' })
+        void window.yinxia.playStart(t.id).then((row) => {
+          if (row && this.current && row.id === this.current.id) {
+            this.current = row // 拿回最新 playCount
+            const qi = this.queue.findIndex((x) => x.id === row.id)
+            if (qi >= 0) this.queue[qi] = row
+          }
+        })
+        this.updateMediaSession(t)
+      } catch (err) {
+        console.error('播放失败', t.title, err)
+        this.playing = false
+      }
+    },
+
+    async onTrackFinished(completed: boolean) {
+      const t = this.current
+      if (t) {
+        void window.yinxia.playEnd(t.id, Math.round(this.duration * 1000), completed)
+      }
+      if (this.mode === 'one' && completed) {
+        await this.startCurrent(0)
+        return
+      }
+      await this.advance(1, completed)
+    },
+
+    async advance(dir: 1 | -1, _auto = true) {
+      const n = this.queue.length
+      if (!n) return
+      if (this.mode === 'order' && this.index + dir >= n) {
+        this.playing = false
+        this.position = 0
+        return // 顺序模式播完即停
+      }
+      let next: number
+      if (this.mode === 'random') {
+        next = n > 1 ? weightedPick(this.queue, this.index) : 0
+      } else if (this.mode === 'smart') {
+        next = n > 1 ? weightedPick(this.queue, this.index) : 0
+      } else {
+        next = (this.index + dir + n) % n
+      }
+      this.index = next
+      await this.startCurrent(0)
+    },
+
+    next() {
+      return this.advance(1)
+    },
+    prev() {
+      if (this.position > 3) {
+        engine.seek(0)
+        return
+      }
+      return this.advance(-1)
+    },
+
+    async toggle() {
+      if (!this.current) {
+        if (this.queue.length) await this.startCurrent(0)
+        return
+      }
+      if (this.playing) {
+        engine.pause()
+        this.playing = false
+      } else {
+        await engine.resume()
+        this.playing = true
+      }
+    },
+
+    seekTo(sec: number) {
+      this.position = sec
+      engine.seek(sec)
+    },
+
+    setVolume(v: number) {
+      this.volume = v
+      engine.setVolume(v)
+    },
+
+    jumpTo(i: number) {
+      if (i < 0 || i >= this.queue.length) return
+      this.index = i
+      void this.startCurrent(0)
+    },
+
+    updateMediaSession(t: TrackRow) {
+      if (!('mediaSession' in navigator)) return
+      try {
+        navigator.mediaSession.metadata = new MediaMetadata({
+          title: t.title || '',
+          artist: t.artist || '',
+          album: t.album || ''
+        })
+        navigator.mediaSession.playbackState = this.playing ? 'playing' : 'paused'
+      } catch {}
+    },
+
+    /** 引擎A 无缝衔接：提前预载，边界处换元素 */
+    tryGapless() {
+      if (this.engine !== 'A' || !this.duration || !this.playing) return
+      if (this.mode === 'one') return
+      const remaining = this.duration - this.position
+      const n = this.queue.length
+      if (n < 2 || remaining > 5) return
+      const nextIdx =
+        this.mode === 'random' || this.mode === 'smart'
+          ? -1 // 随机/智能模式不预载（目标不确定），自然结束走 advance
+          : (this.index + 1) % n
+      if (nextIdx < 0) return
+      const next = this.queue[nextIdx]
+      if (engineForFormat(next.format) !== 'A') return
+      if (remaining > 0.6) {
+        if (this.preloadedFor !== next.id) {
+          engine.preloadNext(next)
+          this.preloadedFor = next.id
+        }
+      } else if (!this.swappedThisTrack) {
+        this.swappedThisTrack = true
+        void window.yinxia.playEnd(this.current!.id, Math.round(this.duration * 1000), true)
+        engine.swapToPreloaded(next).then(() => {
+          this.index = nextIdx
+          this.current = next
+          this.duration = next.duration || 0
+          this.playStartedAt = Date.now()
+          void window.yinxia.playStart(next.id)
+          this.updateMediaSession(next)
+        })
+      }
+    }
+  }
+})

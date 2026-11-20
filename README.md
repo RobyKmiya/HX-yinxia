@@ -1,0 +1,47 @@
+# 音匣 YinXia
+
+蓝白色调的本地音乐管理播放器。设计方案：`D:\DSH\ZCODE\designs-20261120\01-音匣-设计方案.md`
+
+## 当前状态（2026-11-20）
+
+**M0 ✅ + M1 ✅ + M2 ✅ + M3 ✅ + M4 ✅ 已验收**：
+- M0 曲库底座：SQLite 曲库、扫描器（music-metadata + 文件名兜底 + 乱码修复）、chokidar 实时监视、蓝白 UI
+- M1 播放引擎：**双引擎**（A=Chromium 原生；B=ffmpeg→PCM→AudioWorklet）、格式矩阵 12/12 实播全绿（含 DSD→PCM 滤波链）、无缝衔接、SMTC、托盘+缩略图按钮、播放统计
+- M2 曲库管家：半星评分、14 种排序+**自定义视图**、手动/智能歌单（规则引擎）、**批量操作台**、M3U8 导入导出（含复制搬家）、好感度"最懂我"
+- M3 歌词中心+桌面歌词：LRC/明文 QRC/YRC/加密 KRC 解析、**本地自动配对**（同名/双语拆分/子目录）、主窗歌词面板（滚动/点击跳转/±0.1s 偏移）、**桌面歌词窗**（透明置顶/卡拉OK 双层渐变/双语/锁定鼠标穿透/位置记忆/托盘开关）
+- M4 Mini 悬浮窗+背景：**Mini 悬浮窗**（340×96 控制条 / 64×64 折叠圆环、贴边吸附、双击回主窗、状态实时同步）、**背景切换**（6 蓝白渐变+自定义图片+模糊/暗化/不透明，主↔mini 同步）、桌面歌词**样式可视化编辑器**（实时预览广播）
+- 桌面快捷方式：桌面「音匣 YinXia.lnk」（蓝白音符图标）
+- 冒烟 36 项全绿 + 应用内 E2E 全绿
+
+## 运行与安装（本机策略必读）
+
+**本机拦截未签名 exe**：Electron 从 `D:\DSH\yinxia` 等工程路径无法启动（段错误）。放行位是 `C:\Users\Administrator\AppData\Local\<应用名>\`（与画匣/影匣同款布局）。因此：
+
+```bash
+npm install                                  # 依赖（electron 二进制需 NODE_OPTIONS=--use-system-ca）
+npm run smoke                                # CLI 冒烟（ELECTRON_RUN_AS_NODE 模式，不受策略限制）
+npm run deploy                               # 构建并部署到 C:\Users\Administrator\AppData\Local\音匣（保留曲库数据）
+node scripts/launch-installed.mjs            # 经 explorer 启动已安装版
+```
+
+- 正式安装位：`C:\Users\Administrator\AppData\Local\音匣\`；工程与源码：`D:\DSH\yinxia\`
+- Electron 固定 44.7.0（与 DSH 一致，本机已验证）；主进程内置 `--no-sandbox`（本机 Chromium 沙箱必死）
+- **dev 模式（vite 热更）在本机不可用**（受上述策略限制），开发循环 = 改码 → `npm run deploy` → 重启；解锁需给 exe 签名或管理员加白名单
+- 调试验收：写 `data/cdp-port`（如 9223）后启动，CDP 截图/求值用 `scripts/cdp-shot.mjs` / `cdp-eval.mjs`
+
+## 数据目录（安装位旁，便携）
+
+- `data/library.db` — 曲库 SQLite（WAL；tracks/folders/lyrics/playlists/play_history/views/jobs 全表已建）
+- `data/settings.json` — 设置（歌词自动配对规则、主题、监视开关）
+- `data/covers/` — 内嵌封面缓存；`data/main-boot.log` — 启动取证日志
+
+## 里程碑
+
+M0 曲库底座 ✅ → M1 播放引擎（含 DSD→PCM 高解析）→ M2 曲库管家（评分/排序/歌单/批量）→ M3 歌词+桌面歌词 → M4 悬浮窗/背景 → M5 转换+剪辑 → M6 增强+HiFi 独占输出+安装包
+
+## 边界备忘
+
+- TAK 格式不支持（FFmpeg 无解码器），导入时提示先转 FLAC
+- APE / DSD 只解不编；转换目标里禁用
+- 歌词只做本地自动识别导入（D3 拍板），不内置在线搜索
+- 曲库排序中文按 Unicode 序（SQLite NOCASE 不覆盖中文），拼音排序留 M2 增强

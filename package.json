@@ -1,0 +1,57 @@
+{
+  "name": "yinxia",
+  "productName": "音匣",
+  "version": "0.1.0",
+  "description": "音匣 YinXia —— 本地音乐管理播放器（蓝白主题）",
+  "main": "out/main/index.js",
+  "author": "ZCode",
+  "license": "MIT",
+  "scripts": {
+    "dev": "electron-vite dev",
+    "build": "electron-vite build",
+    "start": "electron . --no-sandbox",
+    "deploy": "node scripts/deploy-to-appdata.mjs",
+    "samples": "node scripts/gen-samples.mjs",
+    "smoke": "node scripts/smoke.mjs",
+    "postinstall": "node scripts/fix-sqlite-prebuild.mjs || node -e \"process.exit(0)\""
+  },
+  "dependencies": {
+    "better-sqlite3": "^13.2.0",
+    "chokidar": "^4.0.3",
+    "music-metadata": "^11.0.0",
+    "pinia": "^3.0.3",
+    "vue": "^3.5.17"
+  },
+  "optionalDependencies": {
+    "ffmpeg-static": "^5.2.0"
+  },
+  "devDependencies": {
+    "@types/better-sqlite3": "^7.6.13",
+    "@types/node": "^22.16.0",
+    "@vitejs/plugin-vue": "^5.2.3",
+    "electron": "^44.7.0",
+    "electron-builder": "^26.18.0",
+    "electron-vite": "^3.1.0",
+    "typescript": "^5.8.3"
+  },
+  "build": {
+    "appId": "com.dsh.yinxia",
+    "productName": "音匣",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "out/**",
+      "package.json"
+    ],
+    "asarUnpack": [
+      "node_modules/better-sqlite3/**",
+      "node_modules/ffmpeg-static/**"
+    ],
+    "win": {
+      "target": [
+        "dir"
+      ]
+    }
+  }
+}

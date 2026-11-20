@@ -1,0 +1,140 @@
+// 音匣 · 桥接类型（渲染层）
+export interface TrackRow {
+  id: number
+  path: string
+  title: string
+  artist: string | null
+  album: string | null
+  format: string
+  duration: number | null
+  rating: number
+  favorite: number
+  playCount: number
+  lastPlayedAt: string | null
+  sampleRate: number | null
+  bitDepth: number | null
+  cover: string | null
+  addedAt: string
+  missing: number
+}
+
+export interface ScanProgress {
+  total: number
+  done: number
+  file: string
+}
+
+export interface ScanReport {
+  scanned: number
+  added: number
+  updated: number
+  failed: number
+  errors: string[]
+  missing: number
+  busy?: boolean
+}
+
+export type PlayMode = 'order' | 'list' | 'one' | 'random' | 'smart'
+
+export interface YinxiaBridge {
+  appInfo: () => Promise<{ version: string; dataDir: string; electron: string; node: string; ffmpeg: boolean }>
+  getSettings: () => Promise<Record<string, any>>
+  saveSettings: (patch: Record<string, any>) => Promise<Record<string, any>>
+  pickFolder: () => Promise<string | null>
+  addFolder: (folder: string) => Promise<ScanReport | { error: string }>
+  rescan: () => Promise<ScanReport>
+  listTracks: (query: {
+    search?: string
+    sort?: string
+    limit?: number
+    offset?: number
+    favoriteOnly?: boolean
+    minRating?: number
+  }) => Promise<{ rows: TrackRow[]; total: number }>
+  rateTrack: (id: number, rating: number) => Promise<TrackRow>
+  favTrack: (id: number, fav: boolean) => Promise<TrackRow>
+  getTrack: (id: number) => Promise<TrackRow | undefined>
+  playStart: (id: number) => Promise<TrackRow | undefined>
+  probeDuration: (path: string) => Promise<number | null>
+
+  // M2 视图 / 歌单 / 批量
+  listViews: () => Promise<{ id: number; name: string; sort: any; filter: any }[]>
+  saveView: (v: { name: string; sort: any; filter: any }) => Promise<any>
+  deleteView: (name: string) => Promise<any>
+  listPlaylists: () => Promise<{ id: number; name: string; kind: 'manual' | 'smart'; count: number; rules: any }[]>
+  createPlaylist: (name: string, kind?: 'manual' | 'smart', rules?: any) => Promise<any>
+  renamePlaylist: (id: number, name: string) => Promise<any>
+  deletePlaylist: (id: number) => Promise<any>
+  playlistTracks: (id: number) => Promise<TrackRow[]>
+  addToPlaylist: (id: number, ids: number[]) => Promise<boolean>
+  removeFromPlaylist: (id: number, ids: number[]) => Promise<boolean>
+  moveInPlaylist: (id: number, trackId: number, dir: 1 | -1) => Promise<boolean>
+  setSmartRules: (id: number, rules: any) => Promise<any>
+  batchFav: (ids: number[], fav: boolean) => Promise<number>
+  batchRate: (ids: number[], rating: number) => Promise<number>
+  batchRemove: (ids: number[], opts?: { deleteFiles?: boolean }) => Promise<{ removed: number; filesDeleted: number; errors: string[] }>
+  statsSummary: () => Promise<{ tracks: number; favorites: number; rated: number; plays: number }>
+  exportM3U: (playlistId: number) => Promise<{ path: string; written: number } | null>
+  exportM3UCopy: (playlistId: number) => Promise<{ dir: string; written: number; copied: number; errors: string[] } | null>
+  importM3U: (playlistId: number) => Promise<{ path: string; matched: number; missingPaths: string[] } | null>
+  playEnd: (id: number, playedMs: number, completed: boolean) => Promise<TrackRow | undefined>
+  decode: (payload: { path: string; format: string; sampleRate: number; seekSec?: number; force?: boolean }) => Promise<{ ok: boolean; engine?: string; reason?: string }>
+  stopDecode: () => void
+  onPcm: (cb: (chunk: Uint8Array) => void) => void
+  onDecodeEnd: (cb: (info: { code: number; stderr: string }) => void) => void
+  setTray: (dataUrl: string) => Promise<boolean>
+  setThumbar: (icons: { prev: string; playpause: string; next: string }) => Promise<boolean>
+  onTrayAction: (cb: (action: string) => void) => void
+  // M3 歌词
+  lyricGet: (trackId: number) => Promise<{
+    kind: 'lrc' | 'word'
+    lines: { t: number; d?: number; text: string; words?: { t: number; d: number; w: string }[] }[]
+    offset: number
+    translation: { t: number; text: string }[]
+    source: string
+  } | null>
+  lyricSetOffset: (trackId: number, deltaMs: number) => Promise<boolean>
+  lyricSaveManual: (trackId: number, content: string) => Promise<boolean>
+  lyricRescan: () => Promise<{ paired: number; embedded: number; skipped: number }>
+  lyricWindowOpen: () => Promise<boolean>
+  lyricWindowClose: () => Promise<boolean>
+  lyricWindowLock: (locked: boolean) => Promise<boolean>
+  lyricStyleSave: (style: Record<string, any>) => Promise<Record<string, any>>
+  sendLyricSync: (payload: { trackId: number; timeMs: number; playing: boolean }) => void
+  sendLyricTrack: (payload: { trackId: number; title: string; artist: string }) => void
+  onLyricSync: (cb: (p: { trackId: number; timeMs: number; playing: boolean }) => void) => void
+  onLyricTrack: (cb: (p: { trackId: number; title: string; artist: string }) => void) => void
+  onLyricStyle: (cb: (s: Record<string, any>) => void) => void
+  onLyricWindowState: (cb: (s: { open: boolean; locked: boolean }) => void) => void
+  onLyricPaired: (cb: (r: { paired: number; embedded: number; skipped: number }) => void) => void
+
+  // M4 Mini 悬浮窗 / 背景
+  miniWindowOpen: () => Promise<boolean>
+  miniWindowClose: () => Promise<boolean>
+  miniSetFolded: (folded: boolean) => Promise<boolean>
+  miniDragStart: () => Promise<boolean>
+  miniMove: (dx: number, dy: number) => Promise<boolean>
+  miniDragEnd: () => Promise<boolean>
+  miniMenu: (pos: { x: number; y: number }) => Promise<boolean>
+  sendMiniAction: (action: string) => void
+  restoreMain: () => void
+  sendMiniState: (payload: Record<string, any>) => void
+  onMiniState: (cb: (p: Record<string, any>) => void) => void
+  onMiniFolded: (cb: (f: boolean) => void) => void
+  onMiniAction: (cb: (a: string) => void) => void
+  onMiniWindowState: (cb: (s: { open: boolean; folded: boolean }) => void) => void
+  bgPickImage: () => Promise<Record<string, any> | null>
+  bgSet: (patch: Record<string, any>) => Promise<Record<string, any>>
+  onBackgroundChanged: (cb: (b: Record<string, any>) => void) => void
+  backgroundSync: (payload: Record<string, any>) => void
+
+  onScanProgress: (cb: (p: ScanProgress) => void) => void
+  onScanDone: (cb: (r: ScanReport) => void) => void
+  onLibraryEvent: (cb: (ev: { type: string; file?: string; error?: string }) => void) => void
+}
+
+declare global {
+  interface Window {
+    yinxia: YinxiaBridge
+  }
+}

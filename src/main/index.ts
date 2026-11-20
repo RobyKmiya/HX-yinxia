@@ -1,0 +1,612 @@
+// 音匣 · 主进程入口（M0 曲库 + M1 播放引擎）
+import { app, BrowserWindow, ipcMain, dialog, Tray, Menu, nativeImage, screen } from 'electron'
+import { join, normalize } from 'node:path'
+import { existsSync, readFileSync, appendFileSync, mkdirSync } from 'node:fs'
+
+// 本机（win32 26200）Chromium 沙箱被系统策略强杀：无 --no-sandbox 时浏览器进程
+// 以 RESULT_CODE_KILLED_BAD_MESSAGE(3) 退出，实测 --no-sandbox 可用（2026-11-20）。
+app.commandLine.appendSwitch('no-sandbox')
+
+// 数据目录便携式：开发态=工程 data/；打包态=exe 旁 data/（asar 内不可写）
+const DATA_DIR = app.isPackaged
+  ? join(app.getPath('exe'), '..', 'data')
+  : join(app.getAppPath(), 'data')
+const COVERS_DIR = join(DATA_DIR, 'covers')
+
+// 调试端口支持文件触发（data/cdp-port），便于从资源管理器等无法传参的环境启动验收
+try {
+  const portFile = join(DATA_DIR, 'cdp-port')
+  if (existsSync(portFile)) {
+    const port = readFileSync(portFile, 'utf8').trim()
+    if (port && /^\d+$/.test(port)) app.commandLine.appendSwitch('remote-debugging-port', port)
+  }
+} catch {
+  /* 调试端口可选 */
+}
+
+import { openDb } from './core/db.mjs'
+import { loadSettings, saveSettings } from './core/settings.mjs'
+import { scanFolders } from './core/scanner.mjs'
+import { queryTracks, SORT_KEYS } from './core/query.mjs'
+import { startWatcher, stopWatcher } from './core/watcher.mjs'
+import { startDecodePump, needsEngineB, buildDecodeArgs, probeDuration } from './core/media.mjs'
+import { recordPlayStart, recordPlayEnd, setRating, setFavorite, getTrack } from './core/stats.mjs'
+import { listViews, saveView, deleteView } from './core/views.mjs'
+import {
+  listPlaylists, createPlaylist, renamePlaylist, deletePlaylist,
+  playlistTracks, addToPlaylist, removeFromPlaylist, moveInPlaylist, setSmartRules
+} from './core/playlists.mjs'
+import { batchFavorite, batchRating, removeTracks, statsSummary } from './core/batch.mjs'
+import { exportM3U, exportM3UCopy, importM3U } from './core/m3u.mjs'
+import { autoPairLyrics, parseLyricText } from './core/lyrics.mjs'
+
+// 启动取证日志（无论从 shell/资源管理器/快捷方式启动都可查）
+const BOOT_LOG = join(DATA_DIR, 'main-boot.log')
+function bootLog(msg) {
+  try {
+    mkdirSync(DATA_DIR, { recursive: true })
+    appendFileSync(BOOT_LOG, `${new Date().toISOString()} ${msg}\n`)
+  } catch {}
+}
+
+/** ffmpeg-static 路径（打包态在 app.asar.unpacked；可选依赖，缺失返回 null） */
+function ffmpegPath() {
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-var-requires
+    const p = require('ffmpeg-static')
+    if (!p) return null
+    return app.isPackaged ? p.replace('app.asar', 'app.asar.unpacked') : p
+  } catch {
+    return null
+  }
+}
+
+let win = null
+let lyricWin = null
+let miniWin = null
+let db = null
+let settings = null
+let scanning = false
+let tray = null
+let decodePump = null // 当前引擎B解码泵 { kill }
+let decodeToken = 0 // 防止旧泵消息串扰
+let miniDragStart = null // mini 手动拖动起点 {x,y}
+const miniSnapEnabled = true
+
+function send(channel, payload) {
+  if (win && !win.isDestroyed()) win.webContents.send(channel, payload)
+}
+
+// ---- 桌面歌词窗（M3）----
+function createLyricWindow() {
+  if (lyricWin && !lyricWin.isDestroyed()) {
+    lyricWin.show()
+    return
+  }
+  const st = settings.lyricWin || { locked: true, width: 900, height: 150 }
+  lyricWin = new BrowserWindow({
+    width: st.width || 900,
+    height: st.height || 150,
+    x: st.x, y: st.y,
+    frame: false,
+    transparent: true,
+    hasShadow: false,
+    resizable: false,
+    skipTaskbar: true,
+    alwaysOnTop: true,
+    show: false,
+    webPreferences: { preload: join(__dirname, '../preload/index.js') }
+  })
+  lyricWin.setAlwaysOnTop(true, 'screen-saver')
+  lyricWin.setVisibleOnAllWorkspaces(true)
+  lyricWin.loadFile(join(__dirname, '../renderer/index.html'), { hash: 'lyric-window' })
+  lyricWin.once('ready-to-show', () => {
+    lyricWin.show()
+    applyLyricLock(st.locked !== false)
+    if (win) lyricWin.webContents.send('lyric:style', settings.lyricStyle)
+  })
+  lyricWin.on('moved', () => {
+    try {
+      const [x, y] = lyricWin.getPosition()
+      settings.lyricWin = { ...settings.lyricWin, x, y }
+      saveSettings(DATA_DIR, settings)
+    } catch {}
+  })
+  lyricWin.on('closed', () => { lyricWin = null })
+  send('lyric:window-state', { open: true, locked: settings.lyricWin?.locked !== false })
+}
+
+function applyLyricLock(locked) {
+  settings.lyricWin = { ...(settings.lyricWin || {}), locked }
+  saveSettings(DATA_DIR, settings)
+  if (lyricWin && !lyricWin.isDestroyed()) {
+    lyricWin.setIgnoreMouseEvents(locked, { forward: true })
+    lyricWin.setAlwaysOnTop(true, 'screen-saver')
+  }
+  send('lyric:window-state', { open: !!lyricWin, locked })
+}
+
+function closeLyricWindow() {
+  if (lyricWin && !lyricWin.isDestroyed()) lyricWin.destroy()
+  lyricWin = null
+  send('lyric:window-state', { open: false, locked: false })
+}
+
+// ---- Mini 悬浮窗（M4）----
+function createMiniWindow() {
+  if (miniWin && !miniWin.isDestroyed()) {
+    miniWin.show()
+    return
+  }
+  const st = settings.miniWin || {}
+  const folded = !!st.folded
+  miniWin = new BrowserWindow({
+    width: folded ? 64 : 340,
+    height: folded ? 64 : 96,
+    x: st.x ?? undefined,
+    y: st.y ?? undefined,
+    frame: false,
+    transparent: true,
+    hasShadow: true,
+    resizable: false,
+    skipTaskbar: true,
+    alwaysOnTop: true,
+    show: false,
+    webPreferences: { preload: join(__dirname, '../preload/index.js') }
+  })
+  miniWin.setAlwaysOnTop(true, 'floating')
+  miniWin.loadFile(join(__dirname, '../renderer/index.html'), { hash: 'mini-window' })
+  miniWin.once('ready-to-show', () => {
+    miniWin.show()
+    send('mini:window-state', { open: true, folded })
+  })
+  // 拖动 + 贴边吸附 + 位置记忆
+  miniWin.on('moved', () => {
+    try {
+      const b = miniWin.getBounds()
+      const displays = screen.getAllDisplays()
+      const snap = 18
+      let nx = b.x
+      let ny = b.y
+      const nearLeft = Math.abs(b.x - d0x(displays)) < snap
+      const nearRight = displays.some((d) => Math.abs(b.x + b.width - d.workArea.x - d.workArea.width) < snap)
+      const nearTop = Math.abs(b.y - d0y(displays)) < snap
+      const nearBottom = displays.some((d) => Math.abs(b.y + b.height - d.workArea.y - d.workArea.height) < snap)
+      if (nearLeft) nx = d0x(displays)
+      if (nearRight) nx = maxRight(displays) - b.width
+      if (nearTop) ny = d0y(displays)
+      if (nearBottom) ny = maxBottom(displays) - b.height
+      if (nx !== b.x || ny !== b.y) miniWin.setPosition(nx, ny)
+      settings.miniWin = { ...(settings.miniWin || {}), x: nx, y: ny }
+      saveSettings(DATA_DIR, settings)
+    } catch {}
+  })
+  miniWin.on('closed', () => { miniWin = null })
+}
+function d0x(displays) { return Math.min(...displays.map((d) => d.workArea.x)) }
+function d0y(displays) { return Math.min(...displays.map((d) => d.workArea.y)) }
+function maxRight(displays) { return Math.max(...displays.map((d) => d.workArea.x + d.workArea.width)) }
+function maxBottom(displays) { return Math.max(...displays.map((d) => d.workArea.y + d.workArea.height)) }
+
+function closeMiniWindow() {
+  if (miniWin && !miniWin.isDestroyed()) miniWin.destroy()
+  miniWin = null
+  send('mini:window-state', { open: false, folded: false })
+}
+
+function setMiniFolded(folded) {
+  settings.miniWin = { ...(settings.miniWin || {}), folded: !!folded }
+  saveSettings(DATA_DIR, settings)
+  if (miniWin && !miniWin.isDestroyed()) {
+    const b = miniWin.getBounds()
+    const w = folded ? 64 : 340
+    const h = folded ? 64 : 96
+    miniWin.setMinimumSize(w, h)
+    miniWin.setBounds({ x: b.x, y: b.y, width: w, height: h })
+    miniWin.webContents.send('mini:folded', folded)
+  }
+  send('mini:window-state', { open: !!miniWin, folded: !!folded })
+}
+
+function createWindow() {
+  bootLog('createWindow: 开始建窗')
+  win = new BrowserWindow({
+    width: 1280,
+    height: 820,
+    minWidth: 980,
+    minHeight: 640,
+    title: '音匣 YinXia',
+    backgroundColor: '#F2F7FF',
+    autoHideMenuBar: true,
+    show: false,
+    webPreferences: {
+      preload: join(__dirname, '../preload/index.js')
+    }
+  })
+  win.once('ready-to-show', () => win.show())
+  win.on('closed', () => { win = null })
+  if (process.env['ELECTRON_RENDERER_URL']) {
+    win.loadURL(process.env['ELECTRON_RENDERER_URL'])
+  } else {
+    win.loadFile(join(__dirname, '../renderer/index.html'))
+  }
+}
+
+async function scanAllFolders() {
+  if (scanning) return { busy: true }
+  scanning = true
+  try {
+    // 自愈：过滤不存在/畸形的历史条目，并同步 folders 表
+    const valid = settings.folders.filter((f) => typeof f === 'string' && existsSync(f))
+    if (valid.length !== settings.folders.length) {
+      const dropped = settings.folders.length - valid.length
+      settings.folders = valid.map((f) => normalize(f))
+      db.prepare('DELETE FROM folders').run()
+      const insF = db.prepare('INSERT OR IGNORE INTO folders(path, watch, added_at) VALUES(?,1,?)')
+      for (const f of settings.folders) insF.run(f, new Date().toISOString())
+      saveSettings(DATA_DIR, settings)
+      bootLog(`scan: 清理无效目录条目 ${dropped} 个`)
+    } else {
+      settings.folders = valid.map((f) => normalize(f))
+    }
+    const report = await scanFolders(db, settings.folders, COVERS_DIR, (p) => send('scan:progress', p))
+    saveSettings(DATA_DIR, settings)
+    // D3：扫描后歌词自动配对
+    const lyr = autoPairLyrics(db, settings)
+    startWatcher(db, settings.folders, COVERS_DIR, (ev) => send('library:event', ev))
+    send('scan:done', report)
+    send('lyric:paired', lyr)
+    return report
+  } finally {
+    scanning = false
+  }
+}
+
+function stopDecode() {
+  if (decodePump) {
+    decodePump.kill()
+    decodePump = null
+  }
+  decodeToken++
+}
+
+function makeTray(iconDataUrl) {
+  if (tray) return
+  try {
+    const img = nativeImage.createFromDataURL(iconDataUrl)
+    tray = new Tray(img.resize({ width: 16, height: 16 }))
+    tray.setToolTip('音匣 YinXia')
+    tray.setContextMenu(Menu.buildFromTemplate([
+      { label: '显示音匣', click: () => { if (win) { win.show(); win.focus() } } },
+      { label: '播放 / 暂停', click: () => send('tray:action', 'toggle') },
+      { label: '上一首', click: () => send('tray:action', 'prev') },
+      { label: '下一首', click: () => send('tray:action', 'next') },
+      { label: '桌面歌词', type: 'checkbox', checked: !!lyricWin, click: (item) => {
+        if (item.checked) { if (!lyricWin) createLyricWindow() } else closeLyricWindow()
+      } },
+      { label: 'Mini 悬浮窗', type: 'checkbox', checked: !!miniWin, click: (item) => {
+        if (item.checked) { if (!miniWin) createMiniWindow() } else closeMiniWindow()
+      } },
+      { type: 'separator' },
+      { label: '退出', click: () => app.quit() }
+    ]))
+    tray.on('click', () => { if (win) { win.show(); win.focus() } })
+    bootLog('tray: 托盘已创建')
+  } catch (err) {
+    bootLog('tray: 创建失败 ' + err.message)
+  }
+}
+
+function registerIpc() {
+  ipcMain.handle('app:info', () => ({
+    version: app.getVersion(),
+    dataDir: DATA_DIR,
+    electron: process.versions.electron,
+    node: process.versions.node,
+    ffmpeg: !!ffmpegPath()
+  }))
+
+  ipcMain.handle('settings:get', () => settings)
+  ipcMain.handle('settings:set', (_e, patch) => {
+    settings = saveSettings(DATA_DIR, { ...settings, ...patch })
+    return settings
+  })
+
+  ipcMain.handle('lib:pick-folder', async () => {
+    const r = await dialog.showOpenDialog(win, {
+      title: '选择音乐文件夹',
+      properties: ['openDirectory']
+    })
+    return r.canceled ? null : r.filePaths[0]
+  })
+
+  ipcMain.handle('lib:add-folder', async (_e, folder) => {
+    if (!folder) return { error: 'no-folder' }
+    const norm = normalize(folder)
+    if (!existsSync(norm)) return { error: 'not-exists', folder: norm }
+    if (!settings.folders.some((f) => f.toLowerCase() === norm.toLowerCase())) {
+      settings.folders.push(norm)
+      db.prepare('INSERT OR IGNORE INTO folders(path, watch, added_at) VALUES(?,1,?)')
+        .run(norm, new Date().toISOString())
+    }
+    return scanAllFolders()
+  })
+
+  ipcMain.handle('lib:rescan', () => scanAllFolders())
+  ipcMain.handle('media:duration', (_e, path) => probeDuration(ffmpegPath(), path))
+  ipcMain.handle('lib:list', (_e, q) => queryTracks(db, q))
+  ipcMain.handle('lib:sorts', () => SORT_KEYS)
+  ipcMain.handle('lib:rate', (_e, id, rating) => { setRating(db, id, rating); return getTrack(db, id) })
+  ipcMain.handle('lib:fav', (_e, id, fav) => { setFavorite(db, id, fav); return getTrack(db, id) })
+  ipcMain.handle('lib:get', (_e, id) => getTrack(db, id))
+
+  ipcMain.handle('stats:play-start', (_e, id) => { recordPlayStart(db, id); return getTrack(db, id) })
+  ipcMain.handle('stats:play-end', (_e, id, playedMs, completed) => {
+    recordPlayEnd(db, id, playedMs, completed)
+    return getTrack(db, id)
+  })
+
+  // ---- 引擎B（ffmpeg→PCM）----
+  ipcMain.handle('player:decode', (e, payload) => {
+    const { path: file, format, sampleRate, seekSec, force } = payload || {}
+    stopDecode()
+    const token = decodeToken
+    const ff = ffmpegPath()
+    if (!ff) return { ok: false, reason: 'no-ffmpeg' }
+    if (!force && !needsEngineB(format)) return { ok: false, reason: 'not-engine-b-format' }
+    decodePump = startDecodePump(
+      ff, file, sampleRate || 48000,
+      (chunk) => {
+        if (token !== decodeToken) return
+        if (!e.sender.isDestroyed()) e.sender.send('player:pcm', chunk)
+      },
+      (info) => {
+        if (token !== decodeToken) return
+        decodePump = null
+        if (!e.sender.isDestroyed()) e.sender.send('player:decode-end', info)
+      },
+      { seekSec: seekSec || 0 }
+    )
+    bootLog(`decode: 引擎B启动 ${file} seek=${seekSec || 0} rate=${sampleRate}`)
+    return { ok: true, engine: 'B' }
+  })
+  ipcMain.on('player:stop-decode', () => stopDecode())
+
+  // ---- M2：视图 / 歌单 / 批量 / M3U8 ----
+  ipcMain.handle('views:list', () => listViews(db))
+  ipcMain.handle('views:save', (_e, v) => saveView(db, v))
+  ipcMain.handle('views:delete', (_e, name) => deleteView(db, name))
+
+  ipcMain.handle('pl:list', () => listPlaylists(db))
+  ipcMain.handle('pl:create', (_e, name, kind, rules) =>
+    createPlaylist(db, name, kind || 'manual', rules || null))
+  ipcMain.handle('pl:rename', (_e, id, name) => renamePlaylist(db, id, name))
+  ipcMain.handle('pl:delete', (_e, id) => deletePlaylist(db, id))
+  ipcMain.handle('pl:tracks', (_e, id) => playlistTracks(db, id))
+  ipcMain.handle('pl:add', (_e, id, ids) => addToPlaylist(db, id, ids))
+  ipcMain.handle('pl:remove', (_e, id, ids) => removeFromPlaylist(db, id, ids))
+  ipcMain.handle('pl:move', (_e, id, trackId, dir) => moveInPlaylist(db, id, trackId, dir))
+  ipcMain.handle('pl:smart', (_e, id, rules) => setSmartRules(db, id, rules))
+
+  ipcMain.handle('batch:fav', (_e, ids, fav) => batchFavorite(db, ids, fav))
+  ipcMain.handle('batch:rate', (_e, ids, rating) => batchRating(db, ids, rating))
+  ipcMain.handle('batch:remove', (_e, ids, opts) => removeTracks(db, ids, opts || {}))
+  ipcMain.handle('stats:summary', () => statsSummary(db))
+
+  ipcMain.handle('m3u:export', async (_e, playlistId) => {
+    const r = await dialog.showSaveDialog(win, {
+      title: '导出 M3U8',
+      defaultPath: '歌单.m3u8',
+      filters: [{ name: 'M3U8 播放列表', extensions: ['m3u8', 'm3u'] }]
+    })
+    if (r.canceled || !r.filePath) return null
+    return { path: r.filePath, ...exportM3U(db, playlistId, r.filePath) }
+  })
+  ipcMain.handle('m3u:export-copy', async (_e, playlistId) => {
+    const r = await dialog.showOpenDialog(win, {
+      title: '选择导出目录（含歌曲文件复制）',
+      properties: ['openDirectory', 'createDirectory']
+    })
+    if (r.canceled || !r.filePaths[0]) return null
+    return { dir: r.filePaths[0], ...exportM3UCopy(db, playlistId, r.filePaths[0]) }
+  })
+  ipcMain.handle('m3u:import', async (_e, playlistId) => {
+    const r = await dialog.showOpenDialog(win, {
+      title: '导入 M3U8',
+      filters: [{ name: 'M3U8 播放列表', extensions: ['m3u8', 'm3u'] }],
+      properties: ['openFile']
+    })
+    if (r.canceled || !r.filePaths[0]) return null
+    return { path: r.filePaths[0], ...importM3U(db, playlistId, r.filePaths[0]) }
+  })
+
+  // ---- M3：歌词 ----
+  ipcMain.handle('lyric:get', (_e, trackId) => {
+    const row = db.prepare("SELECT * FROM lyrics WHERE track_id=? ORDER BY CASE source WHEN 'paired' THEN 0 WHEN 'embedded' THEN 1 ELSE 2 END LIMIT 1").get(trackId)
+    if (!row) return null
+    const parsed = parseLyricText(row.content, row.kind === 'word' ? '.qrc' : '.lrc')
+    const tr = row.translation ? parseLyricText(row.translation, '.lrc') : null
+    return {
+      kind: parsed?.kind === 'word' ? 'word' : 'lrc',
+      lines: parsed?.lines || [],
+      offset: row.offset_ms || 0,
+      translation: tr?.lines || [],
+      source: row.source
+    }
+  })
+  ipcMain.handle('lyric:set-offset', (_e, trackId, deltaMs) => {
+    db.prepare('UPDATE lyrics SET offset_ms=COALESCE(offset_ms,0)+? WHERE track_id=?').run(deltaMs, trackId)
+    return true
+  })
+  ipcMain.handle('lyric:save-manual', (_e, trackId, content) => {
+    db.prepare('DELETE FROM lyrics WHERE track_id=? AND source=\'paste\'').run(trackId)
+    db.prepare('INSERT INTO lyrics(track_id, kind, offset_ms, source, content, created_at) VALUES(?,?,?,?,?,?)')
+      .run(trackId, 'lrc', 0, 'paste', content, new Date().toISOString())
+    return true
+  })
+  ipcMain.handle('lyric:rescan', () => autoPairLyrics(db, settings))
+  ipcMain.handle('lyric:window-open', () => { createLyricWindow(); return true })
+  ipcMain.handle('lyric:window-close', () => { closeLyricWindow(); return true })
+  ipcMain.handle('lyric:window-lock', (_e, locked) => { applyLyricLock(!!locked); return true })
+  ipcMain.on('lyric:sync', (_e, payload) => {
+    if (lyricWin && !lyricWin.isDestroyed()) lyricWin.webContents.send('lyric:sync', payload)
+  })
+  ipcMain.on('lyric:track', (_e, payload) => {
+    if (lyricWin && !lyricWin.isDestroyed()) lyricWin.webContents.send('lyric:track', payload)
+  })
+  ipcMain.handle('lyric:style-save', (_e, style) => {
+    settings.lyricStyle = { ...settings.lyricStyle, ...style }
+    saveSettings(DATA_DIR, settings)
+    if (lyricWin && !lyricWin.isDestroyed()) lyricWin.webContents.send('lyric:style', settings.lyricStyle)
+    send('lyric:window-state', { open: !!lyricWin, locked: settings.lyricWin?.locked !== false })
+    return settings.lyricStyle
+  })
+
+  // ---- M4：Mini 悬浮窗 / 背景 ----
+  ipcMain.handle('mini:window-open', () => { createMiniWindow(); return true })
+  ipcMain.handle('mini:window-close', () => { closeMiniWindow(); return true })
+  ipcMain.handle('mini:set-folded', (_e, folded) => { setMiniFolded(!!folded); return true })
+  ipcMain.handle('mini:move', (_e, dx, dy) => {
+    // 手动拖动：以窗口起点 + 累计位移定位
+    if (!miniWin || !miniWin.isDestroyed() || !miniDragStart) return false
+    const b = miniWin.getBounds()
+    let nx = miniDragStart.x + dx
+    let ny = miniDragStart.y + dy
+    if (miniSnapEnabled) {
+      const displays = screen.getAllDisplays()
+      const snap = 18
+      const nearLeft = Math.abs(nx - d0x(displays)) < snap
+      const nearRight = displays.some((d) => Math.abs(nx + b.width - d.workArea.x - d.workArea.width) < snap)
+      const nearTop = Math.abs(ny - d0y(displays)) < snap
+      const nearBottom = displays.some((d) => Math.abs(ny + b.height - d.workArea.y - d.workArea.height) < snap)
+      if (nearLeft) nx = d0x(displays)
+      if (nearRight) nx = maxRight(displays) - b.width
+      if (nearTop) ny = d0y(displays)
+      if (nearBottom) ny = maxBottom(displays) - b.height
+    }
+    miniWin.setPosition(nx, ny)
+    miniDragStart = { x: nx, y: ny } // 吸附后重置起点，避免回弹
+    return true
+  })
+  ipcMain.handle('mini:drag-start', () => {
+    if (!miniWin || !miniWin.isDestroyed()) return false
+    const b = miniWin.getBounds()
+    miniDragStart = { x: b.x, y: b.y }
+    return true
+  })
+  ipcMain.handle('mini:drag-end', () => {
+    // 拖动结束：保存位置
+    if (miniWin && !miniWin.isDestroyed()) {
+      try {
+        const b = miniWin.getBounds()
+        settings.miniWin = { ...(settings.miniWin || {}), x: b.x, y: b.y }
+        saveSettings(DATA_DIR, settings)
+      } catch {}
+    }
+    return true
+  })
+  ipcMain.handle('mini:menu', async (_e, pos) => {
+    if (!miniWin || miniWin.isDestroyed()) return false
+    const folded = !!(settings.miniWin && settings.miniWin.folded)
+    const menu = Menu.buildFromTemplate([
+      { label: folded ? '展开控制条' : '折叠', click: () => setMiniFolded(!folded) },
+      { label: '播放 / 暂停', click: () => send('mini:action', 'toggle') },
+      { label: '上一首', click: () => send('mini:action', 'prev') },
+      { label: '下一首', click: () => send('mini:action', 'next') },
+      { label: '收藏', click: () => send('mini:action', 'fav') },
+      { type: 'separator' },
+      { label: '回主窗', click: () => { if (win) { win.show(); win.focus() } } },
+      { type: 'separator' },
+      { label: '关闭悬浮窗', click: () => closeMiniWindow() }
+    ])
+    menu.popup({ window: miniWin, x: Math.round(pos?.x ?? 0), y: Math.round(pos?.y ?? 0) })
+    return true
+  })
+  ipcMain.on('mini:state', (_e, payload) => {
+    if (miniWin && !miniWin.isDestroyed()) miniWin.webContents.send('mini:state', payload)
+  })
+  ipcMain.on('mini:action', (_e, action) => {
+    // mini 的播放控制转发给主窗 store
+    if (action === 'restore') {
+      if (win) { win.show(); win.focus() }
+      return
+    }
+    send('mini:action', action)
+  })
+  ipcMain.handle('bg:pick-image', async () => {
+    const r = await dialog.showOpenDialog(win, {
+      title: '选择背景图片',
+      filters: [{ name: '图片', extensions: ['png', 'jpg', 'jpeg', 'webp', 'bmp'] }],
+      properties: ['openFile']
+    })
+    if (r.canceled || !r.filePaths[0]) return null
+    settings.background = { ...(settings.background || {}), mode: 'image', imagePath: r.filePaths[0] }
+    saveSettings(DATA_DIR, settings)
+    send('background:changed', settings.background)
+    return settings.background
+  })
+  ipcMain.handle('bg:set', (_e, patch) => {
+    settings.background = { ...(settings.background || {}), ...patch }
+    if (patch.mode === 'gradient') settings.background.imagePath = settings.background.imagePath // 保留图片记忆
+    saveSettings(DATA_DIR, settings)
+    send('background:changed', settings.background)
+    return settings.background
+  })
+  ipcMain.on('background:sync', (_e, payload) => {
+    if (miniWin && !miniWin.isDestroyed()) miniWin.webContents.send('background:changed', payload)
+  })
+
+  // ---- 托盘 / 任务栏缩略图按钮 ----
+  ipcMain.handle('app:set-tray', (_e, dataUrl) => { makeTray(dataUrl); return true })
+  ipcMain.handle('app:set-thumbar', (_e, icons) => {
+    if (!win || !win.setThumbarButtons) return false
+    try {
+      const mk = (d) => nativeImage.createFromDataURL(d)
+      win.setThumbarButtons([
+        { icon: mk(icons.prev), click: () => send('tray:action', 'prev') },
+        { icon: mk(icons.playpause), click: () => send('tray:action', 'toggle') },
+        { icon: mk(icons.next), click: () => send('tray:action', 'next') }
+      ])
+      return true
+    } catch (err) {
+      bootLog('thumbar: ' + err.message)
+      return false
+    }
+  })
+}
+
+const gotLock = app.requestSingleInstanceLock()
+if (!gotLock) {
+  app.quit()
+} else {
+  app.on('second-instance', () => {
+    if (win) {
+      if (win.isMinimized()) win.restore()
+      win.focus()
+    }
+  })
+
+  app.whenReady().then(() => {
+    bootLog('whenReady: Electron 就绪，初始化数据库')
+    db = openDb(join(DATA_DIR, 'library'))
+    settings = loadSettings(DATA_DIR)
+    registerIpc()
+    createWindow()
+    if (settings.scanOnStart && settings.folders.length) {
+      void scanAllFolders()
+    } else if (settings.folders.length) {
+      startWatcher(db, settings.folders, COVERS_DIR, (ev) => send('library:event', ev))
+    }
+    app.on('activate', () => {
+      if (BrowserWindow.getAllWindows().length === 0) createWindow()
+    })
+  })
+
+  app.on('window-all-closed', () => {
+    stopDecode()
+    stopWatcher()
+    if (lyricWin && !lyricWin.isDestroyed()) lyricWin.destroy()
+    if (miniWin && !miniWin.isDestroyed()) miniWin.destroy()
+    app.quit()
+  })
+}

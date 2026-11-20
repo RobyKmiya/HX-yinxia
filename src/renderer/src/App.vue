@@ -1,0 +1,709 @@
+<script setup lang="ts">
+import { computed, onMounted, ref, watch } from 'vue'
+import { useLibraryStore, SORT_LABELS } from './stores/library'
+import { usePlayerStore, MODE_LABELS } from './stores/player'
+import type { TrackRow } from './types'
+
+const store = useLibraryStore()
+const player = usePlayerStore()
+const searchInput = ref('')
+const activeNav = ref('library')
+const saveViewOpen = ref(false)
+const newPlaylistName = ref('')
+const renamingName = ref('')
+const showRules = ref(false)
+const rulesDraft = ref({ match: 'all', conditions: [] as { field: string; op: string; value: any }[] })
+
+// ---- M3 歌词 ----
+interface LyricLine { t: number; d?: number; text: string; words?: { t: number; d: number; w: string }[] }
+const lyric = ref<{ kind: 'lrc' | 'word'; lines: LyricLine[]; offset: number; translation: { t: number; text: string }[]; source: string } | null>(null)
+const lyricTab = ref<'queue' | 'lyric'>('queue')
+const lyrPanelEl = ref<HTMLElement | null>(null)
+const lyricWinState = ref({ open: false, locked: true })
+const activeLyricIdx = computed(() => {
+  if (!lyric.value?.lines.length) return -1
+  const t = player.position * 1000 + (lyric.value.offset || 0)
+  const ls = lyric.value.lines
+  let idx = -1
+  for (let i = 0; i < ls.length; i++) {
+    if (ls[i].t <= t) idx = i
+    else break
+  }
+  return idx
+})
+const lyricTrans = computed(() => {
+  if (!lyric.value?.translation?.length || activeLyricIdx.value < 0) return ''
+  const t = lyric.value.lines[activeLyricIdx.value]?.t
+  const hit = lyric.value.translation.filter((x) => x.t <= t!).pop()
+  return hit ? hit.text : ''
+})
+async function loadLyric() {
+  if (!player.current) {
+    lyric.value = null
+    return
+  }
+  lyric.value = await window.yinxia.lyricGet(player.current.id)
+}
+function seekLyric(line: LyricLine) {
+  const t = Math.max(0, (line.t - (lyric.value?.offset || 0)) / 1000 - 0.2)
+  player.seekTo(t)
+}
+function lyricOffset(delta: number) {
+  if (player.current) void window.yinxia.lyricSetOffset(player.current.id, delta).then(loadLyric)
+}
+function lyricRescanAll() {
+  void window.yinxia.lyricRescan().then((r) => {
+    store.message = `歌词自动配对完成：配对 ${r.paired} 首`
+    void loadLyric()
+  })
+}
+function toggleDesktopLyric() {
+  if (lyricWinState.value.open) void window.yinxia.lyricWindowClose()
+  else void window.yinxia.lyricWindowOpen()
+}
+function toggleLyricLock() {
+  void window.yinxia.lyricWindowLock(!lyricWinState.value.locked)
+}
+
+// ---- M4 背景 / 设置视图 / Mini ----
+const GRADIENTS: Record<string, string> = {
+  g1: 'linear-gradient(135deg,#1E6FFF 0%,#7FC4FF 100%)',
+  g2: 'linear-gradient(135deg,#0F3D91 0%,#1E6FFF 100%)',
+  g3: 'linear-gradient(135deg,#1E6FFF 0%,#00B4FF 100%)',
+  g4: 'linear-gradient(135deg,#7FC4FF 0%,#F2F7FF 100%)',
+  g5: 'linear-gradient(135deg,#00B4FF 0%,#7FC4FF 100%)',
+  g6: 'linear-gradient(135deg,#10214A 0%,#0F3D91 100%)'
+}
+const bg = ref({ mode: 'gradient', gradientId: 'g1', imagePath: '', blur: 0, dim: 0, opacity: 100 })
+const miniState = ref({ open: false, folded: false })
+const styleDraft = ref({
+  fontFamily: '微软雅黑', fontSize: 34, bold: true,
+  colorIdle: '#BFD9FF', color1: '#1E6FFF', color2: '#00B4FF',
+  outlineWidth: 3, outlineColor: '#FFFFFF',
+  shadowDepth: 4, bgMode: 'bar', bgOpacity: 25,
+  lines: 2, bilingual: true, posY: 88
+})
+const mainBgCss = computed(() => {
+  if (bg.value.mode === 'image' && bg.value.imagePath) {
+    return `url('file:///${encodeURI(bg.value.imagePath.replace(/\\/g, '/')).replace(/#/g, '%23')}') center/cover`
+  }
+  return GRADIENTS[bg.value.gradientId] || GRADIENTS.g1
+})
+function pickBgImage() {
+  void window.yinxia.bgPickImage().then((b) => {
+    if (b) bg.value = { ...bg.value, ...b }
+  })
+}
+function setBg(patch: Record<string, any>) {
+  bg.value = { ...bg.value, ...patch }
+  void window.yinxia.bgSet(patch)
+}
+let styleSaveTimer: ReturnType<typeof setTimeout> | undefined
+function pushStyle() {
+  clearTimeout(styleSaveTimer)
+  styleSaveTimer = setTimeout(() => {
+    void window.yinxia.lyricStyleSave({ ...styleDraft.value })
+  }, 250)
+}
+function openMini() {
+  if (miniState.value.open) void window.yinxia.miniWindowClose()
+  else void window.yinxia.miniWindowOpen()
+}
+
+const nav = [
+  { key: 'library', label: '曲库', icon: '♫' },
+  { key: 'favorite', label: '收藏', icon: '♥' },
+  { key: 'playlist', label: '歌单', icon: '≡' },
+  { key: 'convert', label: '转换中心', icon: '⇄' },
+  { key: 'clip', label: '剪辑工作台', icon: '✂' },
+  { key: 'settings', label: '设置', icon: '⚙' }
+]
+
+let searchTimer: ReturnType<typeof setTimeout> | undefined
+function onSearch() {
+  clearTimeout(searchTimer)
+  searchTimer = setTimeout(() => store.setSearch(searchInput.value), 250)
+}
+function switchNav(item: { key: string; label: string }) {
+  activeNav.value = item.key
+  if (item.key === 'library') {
+    store.backToLibrary()
+  } else if (item.key === 'favorite') {
+    store.context = 'favorites'
+    store.favoriteOnly = true
+    store.clearSelection()
+    void store.load()
+  } else if (item.key === 'playlist') {
+    void store.togglePlaylistList()
+    if (store.showPlaylistList) activeNav.value = 'playlist'
+  } else if (item.key === 'settings') {
+    store.context = 'settings'
+    store.clearSelection()
+  } else {
+    store.message = `「${item.label}」随里程碑推进上线（见设计方案 §8）`
+  }
+}
+
+// ---- 排序 / 视图 ----
+const sortEntries = computed(() => Object.entries(SORT_LABELS).map(([k, v]) => ({ k, v })))
+function onViewSelect(e: Event) {
+  const val = (e.target as HTMLSelectElement).value
+  if (val.startsWith('view:')) {
+    const v = store.views.find((x) => 'view:' + x.name === val)
+    if (v) void store.applyView(v)
+  } else {
+    store.setSort(val)
+  }
+}
+function viewSelectValue(): string {
+  const v = store.views.find((x) => x.sort === store.sort && (x.filter?.favoriteOnly || false) === store.favoriteOnly && (x.filter?.minRating || 0) === store.minRating)
+  return v ? 'view:' + v.name : store.sort
+}
+const filterLabel = computed(() => {
+  if (store.favoriteOnly) return '仅收藏'
+  if (store.minRating === 8) return '≥4星'
+  if (store.minRating === 6) return '≥3星'
+  return '全部'
+})
+function filterCycle() {
+  if (!store.favoriteOnly && store.minRating === 0) store.setFilter({ minRating: 8 })
+  else if (store.minRating === 8) store.setFilter({ minRating: 6 })
+  else if (store.minRating === 6) store.setFilter({ favoriteOnly: true, minRating: 0 })
+  else store.setFilter({ favoriteOnly: false, minRating: 0 })
+}
+
+// ---- 表格交互 ----
+function rowSel(t: TrackRow, i: number, e: MouseEvent) {
+  store.rowClick(t, i, e.ctrlKey || e.metaKey, e.shiftKey)
+}
+function rowPlay(t: TrackRow, i: number) {
+  player.playTracks(store.rows, i)
+}
+function selectAllClick(e: Event) {
+  if (store.selected.length === store.rows.length) store.clearSelection()
+  else store.selectAll()
+}
+async function rowFav(t: TrackRow) {
+  await store.favRow(t)
+}
+async function rowStar(t: TrackRow, e: MouseEvent) {
+  // 左键循环全星 0→2→…→10→0；Ctrl+点击 = 半星（当前全星值-1）
+  if (e.ctrlKey || e.metaKey) {
+    const half = t.rating > 0 && t.rating % 2 === 0 ? t.rating - 1 : t.rating + 1
+    await store.rateRow(t, half)
+  } else {
+    await store.rateRow(t, (t.rating + 2) % 12)
+  }
+}
+
+// ---- 歌单 ----
+async function addPlaylist() {
+  const name = newPlaylistName.value.trim()
+  if (!name) return
+  await store.createPlaylistManual(name)
+  newPlaylistName.value = ''
+  store.message = `歌单「${name}」已创建（双击表格行前先勾选，再用批量条加入）`
+}
+async function renameActive() {
+  const pl = store.currentPlaylist
+  if (!pl || !renamingName.value.trim()) return
+  await store.renamePlaylistById(pl.id, renamingName.value.trim())
+  renamingName.value = ''
+}
+function applySmartRules() {
+  const pl = store.currentPlaylist
+  if (!pl) return
+  void window.yinxia.setSmartRules(pl.id, rulesDraft.value).then(async () => {
+    await store.loadPlaylists()
+    await store.openPlaylist(pl.id)
+    showRules.value = false
+    store.message = '智能规则已应用'
+  })
+}
+function addRule() {
+  rulesDraft.value.conditions.push({ field: 'rating', op: 'gte', value: 4 })
+}
+
+const pct = computed(() => {
+  const s = store.scanning
+  if (!s || !s.total) return '4%'
+  return Math.min(100, Math.round((s.done / s.total) * 100)) + '%'
+})
+
+const progressPct = computed(() => {
+  if (!player.duration) return '0%'
+  return Math.min(100, (player.position / player.duration) * 100) + '%'
+})
+function seekClick(e: MouseEvent) {
+  if (!player.duration) return
+  const el = e.currentTarget as HTMLElement
+  const frac = (e.clientX - el.getBoundingClientRect().left) / el.getBoundingClientRect().width
+  player.seekTo(Math.max(0, Math.min(1, frac)) * player.duration)
+}
+function onVolume(e: Event) {
+  player.setVolume(Number((e.target as HTMLInputElement).value) / 100)
+}
+function modeCycle() {
+  const order: Array<keyof typeof MODE_LABELS> = ['order', 'list', 'one', 'random', 'smart']
+  const i = order.indexOf(player.mode)
+  player.mode = order[(i + 1) % order.length]
+}
+function stars(r: number) {
+  if (!r) return '—'
+  const full = Math.floor(r / 2)
+  const half = r % 2 ? '½' : ''
+  return '★'.repeat(full) + half
+}
+function fmtTime(sec: number | null) {
+  if (sec == null || Number.isNaN(sec)) return '—'
+  const m = Math.floor(sec / 60)
+  const s = Math.round(sec % 60)
+  return `${m}:${String(s).padStart(2, '0')}`
+}
+function fmtDate(iso: string) {
+  if (!iso) return '—'
+  const d = new Date(iso)
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+}
+
+function makeIcon(glyph: string, size = 64): string {
+  const c = document.createElement('canvas')
+  c.width = c.height = size
+  const g = c.getContext('2d')!
+  const grad = g.createLinearGradient(0, size, size, 0)
+  grad.addColorStop(0, '#1E6FFF')
+  grad.addColorStop(1, '#7FC4FF')
+  g.fillStyle = grad
+  g.beginPath()
+  g.roundRect(0, 0, size, size, size * 0.24)
+  g.fill()
+  g.fillStyle = '#fff'
+  g.font = `${size * 0.62}px "Segoe UI Symbol", sans-serif`
+  g.textAlign = 'center'
+  g.textBaseline = 'middle'
+  g.fillText(glyph, size / 2, size / 2 + size * 0.04)
+  return c.toDataURL('image/png')
+}
+
+onMounted(() => {
+  void store.load()
+  void store.loadPlaylists()
+  void store.loadViews()
+  player.init()
+  window.yinxia.onScanProgress((p) => {
+    store.scanning = p
+  })
+  window.yinxia.onScanDone((r) => {
+    store.scanning = null
+    store.lastReport = r
+    void store.load()
+  })
+  window.yinxia.onLyricWindowState((s) => {
+    lyricWinState.value = s
+  })
+  window.yinxia.onLyricPaired((r) => {
+    if (r.paired) void loadLyric()
+  })
+  window.yinxia.onMiniWindowState((s) => {
+    miniState.value = s
+  })
+  window.yinxia.onMiniAction((a) => {
+    if (a === 'toggle') void player.toggle()
+    else if (a === 'next') void player.next()
+    else if (a === 'prev') player.prev()
+    else if (a === 'fav' && player.current) void store.favRow(player.current as TrackRow)
+  })
+  window.yinxia.onBackgroundChanged((b) => {
+    bg.value = { ...bg.value, ...b }
+  })
+  window.yinxia.getSettings().then((s) => {
+    if (s.background) bg.value = { ...bg.value, ...s.background }
+    if (s.lyricStyle) styleDraft.value = { ...styleDraft.value, ...s.lyricStyle }
+  })
+  window.yinxia.setTray(makeIcon('♪'))
+  window.yinxia.setThumbar({
+    prev: makeIcon('⏮', 32),
+    playpause: makeIcon('▶', 32),
+    next: makeIcon('⏭', 32)
+  })
+})
+
+// 曲目变化 → 加载歌词
+watch(() => player.current?.id, (id) => {
+  if (id) void loadLyric()
+})
+// 背景变化 → 同步到 Mini 悬浮窗
+watch(bg, (b) => {
+  window.yinxia.backgroundSync({ ...b })
+}, { deep: true })
+// 当前行变化 → 面板居中滚动
+watch(activeLyricIdx, (i) => {
+  if (lyricTab.value !== 'lyric' || i < 0) return
+  requestAnimationFrame(() => {
+    lyrPanelEl.value?.querySelector('.lyr-row.on')?.scrollIntoView({ block: 'center', behavior: 'smooth' })
+  })
+})
+</script>
+
+<template>
+  <div class="app-root">
+    <div class="bg-layer" :style="{ background: mainBgCss }" />
+    <div class="bg-dim" :style="{ opacity: (bg.dim || 0) / 100, backdropFilter: 'blur(' + (bg.blur || 0) + 'px)' }" />
+  <div class="app">
+    <aside class="sidebar">
+      <div class="logo">
+        <div class="logo-mark">♪</div>
+        <div>
+          <div class="logo-name">音匣</div>
+          <div class="logo-sub">YinXia · 本地音乐匣</div>
+        </div>
+      </div>
+      <nav class="nav">
+        <button
+          v-for="item in nav"
+          :key="item.key"
+          class="nav-item"
+          :class="{ active: item.key === activeNav || (item.key === 'playlist' && store.context === 'playlist') }"
+          @click="switchNav(item)"
+        >
+          <span class="nav-ico">{{ item.icon }}</span>{{ item.label }}
+        </button>
+      </nav>
+
+      <!-- 歌单列表 -->
+      <div v-if="store.showPlaylistList" class="pl-list">
+        <div
+          v-for="p in store.playlists"
+          :key="p.id"
+          class="pl-item"
+          :class="{ on: store.activePlaylistId === p.id }"
+          @click="store.openPlaylist(p.id)"
+        >
+          <span class="pl-kind">{{ p.kind === 'smart' ? '智' : '歌' }}</span>
+          <span class="pl-name">{{ p.name }}</span>
+          <span class="pl-count">{{ p.count }}</span>
+          <span class="pl-del" @click.stop="store.deletePlaylistById(p.id)">✕</span>
+        </div>
+        <div class="pl-new">
+          <input v-model="newPlaylistName" class="pl-new-input" placeholder="新歌单名…" @keyup.enter="addPlaylist" />
+          <button class="mini-btn" @click="addPlaylist">＋</button>
+        </div>
+      </div>
+
+      <div class="sidebar-foot">M2 · 曲库管家</div>
+    </aside>
+
+    <div class="main">
+      <header class="topbar">
+        <input
+          v-model="searchInput"
+          class="search"
+          placeholder="搜索 歌名 / 艺人 / 专辑…"
+          @input="onSearch"
+        />
+        <select class="sel" :value="viewSelectValue()" @change="onViewSelect">
+          <optgroup label="排序方式">
+            <option v-for="s in sortEntries" :key="s.k" :value="s.k">{{ s.v }}</option>
+          </optgroup>
+          <optgroup v-if="store.views.length" label="我的视图">
+            <option v-for="v in store.views" :key="v.id" :value="'view:' + v.name">◇ {{ v.name }}</option>
+          </optgroup>
+        </select>
+        <button class="btn ghost thin" @click="filterCycle">{{ filterLabel }}</button>
+        <button class="btn ghost thin" @click="saveViewOpen = !saveViewOpen">存视图</button>
+        <button class="btn ghost thin" :disabled="!!store.scanning" @click="store.rescan()">重扫</button>
+        <button class="btn primary thin" :disabled="!!store.scanning" @click="store.addFolder()">＋ 一键导入</button>
+      </header>
+
+      <div v-if="saveViewOpen" class="saveview-row">
+        <input v-model="store.saveViewName" class="search" placeholder="视图名称（排序 + 筛选组合）" />
+        <button class="btn primary thin" @click="store.saveCurrentView(); saveViewOpen = false">保存</button>
+        <span v-if="store.saveViewName" class="hint">将保存：{{ SORT_LABELS[store.sort] }} · {{ filterLabel }}</span>
+      </div>
+
+      <div v-if="store.scanning" class="scanbar">
+        <span>扫描入库 {{ store.scanning.done }}/{{ store.scanning.total || '…' }}</span>
+        <span class="scanbar-file">{{ store.scanning.file }}</span>
+        <div class="scanbar-track"><div class="scanbar-fill" :style="{ width: pct }" /></div>
+      </div>
+
+      <div v-if="store.message" class="msgbar" @click="store.message = ''">{{ store.message }}（点击关闭）</div>
+
+      <div
+        v-if="store.lastReport && !store.scanning"
+        class="report"
+        @click="store.lastReport = null"
+      >
+        导入完成：新增 {{ store.lastReport.added }} · 更新 {{ store.lastReport.updated }} ·
+        失败 {{ store.lastReport.failed }} · 失联 {{ store.lastReport.missing }}（点击关闭）
+      </div>
+
+      <div class="content-wrap">
+        <section class="content">
+          <!-- 设置视图（M4：背景 + 桌面歌词样式） -->
+          <div v-if="store.context === 'settings'" class="settings-view">
+            <div class="set-block">
+              <div class="set-title">背景</div>
+              <div class="grad-row">
+                <div
+                  v-for="(css, id) in GRADIENTS"
+                  :key="id"
+                  class="grad-swatch"
+                  :class="{ on: bg.mode === 'gradient' && bg.gradientId === id }"
+                  :style="{ background: css }"
+                  @click="setBg({ mode: 'gradient', gradientId: id })"
+                />
+                <button class="btn ghost thin" @click="pickBgImage()">自定义图片…</button>
+              </div>
+              <div v-if="bg.mode === 'image' && bg.imagePath" class="hint">当前图片：{{ bg.imagePath }}</div>
+              <div class="slider-row">
+                <span>模糊 {{ bg.blur }}px</span>
+                <input type="range" min="0" max="24" :value="bg.blur" @input="setBg({ blur: Number(($event.target as HTMLInputElement).value) })" />
+                <span>暗化 {{ bg.dim }}%</span>
+                <input type="range" min="0" max="60" :value="bg.dim" @input="setBg({ dim: Number(($event.target as HTMLInputElement).value) })" />
+                <span>不透明 {{ bg.opacity }}%</span>
+                <input type="range" min="30" max="100" :value="bg.opacity" @input="setBg({ opacity: Number(($event.target as HTMLInputElement).value) })" />
+              </div>
+            </div>
+            <div class="set-block">
+              <div class="set-title">桌面歌词样式（实时预览，需开桌面歌词）</div>
+              <div class="slider-row">
+                <span>字号 {{ styleDraft.fontSize }}px</span>
+                <input type="range" min="20" max="60" :value="styleDraft.fontSize" @input="styleDraft.fontSize = Number(($event.target as HTMLInputElement).value); pushStyle()" />
+                <span>描边 {{ styleDraft.outlineWidth }}px</span>
+                <input type="range" min="0" max="6" :value="styleDraft.outlineWidth" @input="styleDraft.outlineWidth = Number(($event.target as HTMLInputElement).value); pushStyle()" />
+                <span>阴影 {{ styleDraft.shadowDepth }}px</span>
+                <input type="range" min="0" max="10" :value="styleDraft.shadowDepth" @input="styleDraft.shadowDepth = Number(($event.target as HTMLInputElement).value); pushStyle()" />
+              </div>
+              <div class="slider-row">
+                <span>高亮渐变</span>
+                <input type="color" v-model="styleDraft.color1" @input="pushStyle()" />
+                <input type="color" v-model="styleDraft.color2" @input="pushStyle()" />
+                <span>未播放</span>
+                <input type="color" v-model="styleDraft.colorIdle" @input="pushStyle()" />
+                <span>底条</span>
+                <input type="range" min="0" max="60" :value="styleDraft.bgOpacity" @input="styleDraft.bgOpacity = Number(($event.target as HTMLInputElement).value); pushStyle()" />
+                <span>屏幕高度 {{ styleDraft.posY }}%</span>
+                <input type="range" min="10" max="95" :value="styleDraft.posY" @input="styleDraft.posY = Number(($event.target as HTMLInputElement).value); pushStyle()" />
+              </div>
+            </div>
+            <div class="set-block">
+              <div class="set-title">窗口</div>
+              <div class="slider-row">
+                <button class="btn ghost thin" @click="openMini()">{{ miniState.open ? '关闭 Mini 悬浮窗' : '打开 Mini 悬浮窗' }}</button>
+                <span class="hint">340×96 封面控制条 / 64×64 折叠圆环，可拖动、贴边吸附、双击封面回主窗</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- 歌单视图工具条 -->
+          <div v-if="store.context === 'playlist' && store.currentPlaylist" class="pl-toolbar">
+            <button class="btn ghost thin" @click="store.backToLibrary()">← 曲库</button>
+            <span class="pl-title">{{ store.currentPlaylist.name }}</span>
+            <span class="pl-kind-badge">{{ store.currentPlaylist.kind === 'smart' ? '智能' : '手动' }} · {{ store.playlistRows.length }} 首</span>
+            <template v-if="store.currentPlaylist.kind === 'manual'">
+              <button class="btn ghost thin" :disabled="store.selected.length !== 1" @click="store.moveSelectedInPlaylist(-1)">▲</button>
+              <button class="btn ghost thin" :disabled="store.selected.length !== 1" @click="store.moveSelectedInPlaylist(1)">▼</button>
+              <button class="btn ghost thin" :disabled="!store.selected.length" @click="store.removeSelectedFromPlaylist()">移出歌单</button>
+              <button class="btn ghost thin" @click="store.importToActivePlaylist()">导入M3U8</button>
+              <button class="btn ghost thin" @click="store.exportActivePlaylist(false)">导出M3U8</button>
+              <button class="btn ghost thin" @click="store.exportActivePlaylist(true)">导出(含复制)</button>
+              <input v-model="renamingName" class="rename-input" :placeholder="'改名：' + store.currentPlaylist.name" @keyup.enter="renameActive" />
+            </template>
+            <template v-else>
+              <button class="btn ghost thin" @click="showRules = !showRules">规则</button>
+              <button class="btn ghost thin" @click="store.exportActivePlaylist(false)">导出M3U8</button>
+            </template>
+          </div>
+
+          <!-- 智能规则编辑器 -->
+          <div v-if="showRules && store.currentPlaylist?.kind === 'smart'" class="rules-editor">
+            <span>匹配：</span>
+            <select class="sel thin" v-model="rulesDraft.match">
+              <option value="all">全部条件</option>
+              <option value="any">任一条件</option>
+            </select>
+            <div v-for="(c, ci) in rulesDraft.conditions" :key="ci" class="rule-row">
+              <select class="sel thin" v-model="c.field">
+                <option value="rating">评分</option>
+                <option value="favorite">收藏</option>
+                <option value="playCount">播放次数</option>
+                <option value="format">格式</option>
+                <option value="album">专辑</option>
+                <option value="artist">艺人</option>
+                <option value="addedDays">添加天数</option>
+              </select>
+              <select class="sel thin" v-model="c.op">
+                <option value="gte">≥</option>
+                <option value="lte">≤</option>
+                <option value="eq">=</option>
+                <option value="contains">含</option>
+              </select>
+              <input class="rule-value" v-model="c.value" placeholder="值" />
+              <button class="mini-btn" @click="rulesDraft.conditions.splice(ci, 1)">✕</button>
+            </div>
+            <button class="btn ghost thin" @click="addRule">＋条件</button>
+            <button class="btn primary thin" @click="applySmartRules">应用规则</button>
+          </div>
+
+          <div v-if="store.context !== 'settings' && !store.scanning && store.rows.length === 0 && !store.loading" class="empty">
+            <div class="empty-art">♪</div>
+            <div class="empty-title">{{ store.context === 'playlist' ? '歌单还是空的' : '曲库还是空的' }}</div>
+            <div class="empty-sub">
+              {{ store.context === 'playlist' ? '回到曲库，勾选曲目后用批量条「＋歌单」加入' : '点击右上角「一键导入」选择音乐文件夹，自动扫描入库' }}
+            </div>
+          </div>
+
+          <table v-else-if="store.context !== 'settings'" class="lib">
+            <thead>
+              <tr>
+                <th class="c-check"><input type="checkbox" :checked="store.selected.length === store.rows.length && store.rows.length > 0" @click="selectAllClick" /></th>
+                <th class="c-fav">♥</th>
+                <th class="c-rate">★</th>
+                <th class="sortable" :class="{ on: store.sort === 'title_asc' }" @click="store.setSort('title_asc')">标题</th>
+                <th class="sortable" :class="{ on: store.sort === 'artist_asc' }" @click="store.setSort('artist_asc')">艺人</th>
+                <th class="sortable" :class="{ on: store.sort === 'album_asc' }" @click="store.setSort('album_asc')">专辑</th>
+                <th class="sortable" :class="{ on: store.sort === 'format_asc' }" @click="store.setSort('format_asc')">格式</th>
+                <th class="sortable" :class="{ on: store.sort === 'duration_desc' }" @click="store.setSort('duration_desc')">时长</th>
+                <th class="sortable" :class="{ on: store.sort === 'added_desc' }" @click="store.setSort('added_desc')">添加时间</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr
+                v-for="(t, i) in store.rows"
+                :key="t.id"
+                :class="{ missing: t.missing, playing: player.current && player.current.id === t.id, sel: store.selected.includes(t.id) }"
+                @click="rowSel(t, i, $event)"
+                @dblclick="rowPlay(t, i)"
+              >
+                <td class="c-check"><input type="checkbox" :checked="store.selected.includes(t.id)" @click.stop="rowSel(t, i, $event)" /></td>
+                <td class="c-fav"><span class="fav" :class="{ on: !!t.favorite }" @click.stop="store.favRow(t)">♥</span></td>
+                <td class="c-rate"><span class="rate" :title="'左键循环全星，Ctrl+点击=半星'" @click.stop="rowStar(t, $event)">{{ stars(t.rating) }}</span></td>
+                <td class="t-title">{{ t.title }}</td>
+                <td>{{ t.artist || '—' }}</td>
+                <td>{{ t.album || '—' }}</td>
+                <td>
+                  <span class="fmt">{{ t.format?.toUpperCase() }}</span>
+                  <span v-if="(t.sampleRate || 0) >= 88200" class="hires">Hi-Res</span>
+                </td>
+                <td>{{ fmtTime(t.duration) }}</td>
+                <td>{{ fmtDate(t.addedAt) }}</td>
+              </tr>
+            </tbody>
+          </table>
+          <div v-if="store.rows.length" class="count">
+            共 {{ store.rows.length }} 首 · 单击选中（Ctrl 多选 / Shift 范围）· 双击播放
+          </div>
+        </section>
+
+        <!-- 右侧面板：队列 / 歌词 -->
+        <aside v-if="player.queueOpen" class="queue-panel">
+          <div class="panel-tabs">
+            <button class="ptab" :class="{ on: lyricTab === 'queue' }" @click="lyricTab = 'queue'">队列</button>
+            <button class="ptab" :class="{ on: lyricTab === 'lyric' }" @click="lyricTab = 'lyric'">歌词</button>
+            <span class="ptab-spacer" />
+            <button v-if="lyricTab === 'lyric'" class="mini-btn" title="±100ms 歌词偏移" @click="lyricOffset(100)">−0.1s</button>
+            <button v-if="lyricTab === 'lyric'" class="mini-btn" @click="lyricOffset(-100)">+0.1s</button>
+            <button v-if="lyricTab === 'lyric'" class="mini-btn" title="重新自动配对" @click="lyricRescanAll()">配</button>
+          </div>
+
+          <template v-if="lyricTab === 'queue'">
+            <div class="queue-head">播放队列（{{ player.queue.length }}）</div>
+            <div
+              v-for="(t, qi) in player.queue"
+              :key="t.id + '-' + qi"
+              class="queue-item"
+              :class="{ on: qi === player.index }"
+              @click="player.jumpTo(qi)"
+            >
+              <span class="queue-title">{{ t.title }}</span>
+              <span class="queue-artist">{{ t.artist || '—' }}</span>
+            </div>
+          </template>
+
+          <template v-else>
+            <div class="lyr-tools">
+              <span class="lyr-src" v-if="lyric">来源：{{ lyric.source === 'paired' ? '自动配对' : lyric.source === 'paste' ? '手动' : lyric.source }} · {{ lyric.kind === 'word' ? '逐字' : '逐行' }}</span>
+              <span class="lyr-src" v-else>本曲暂无歌词</span>
+              <button class="mini-btn wide" :class="{ on: lyricWinState.open }" @click="toggleDesktopLyric()">桌面歌词 {{ lyricWinState.open ? '关' : '开' }}</button>
+              <button v-if="lyricWinState.open" class="mini-btn wide" :class="{ on: !lyricWinState.locked }" @click="toggleLyricLock()">{{ lyricWinState.locked ? '锁定中' : '解锁拖动' }}</button>
+            </div>
+            <div class="lyr-panel" ref="lyrPanelEl" v-if="lyric && lyric.lines.length">
+              <div
+                v-for="(l, li) in lyric.lines"
+                :key="li"
+                class="lyr-row"
+                :class="{ on: li === activeLyricIdx }"
+                @click="seekLyric(l)"
+              >
+                <span class="lyr-row-text">{{ l.text }}</span>
+                <span v-if="lyricTrans && li === activeLyricIdx && lyricTrans" class="lyr-row-tr">{{ lyricTrans }}</span>
+              </div>
+            </div>
+            <div v-else class="lyr-empty">没有找到歌词（把同名 .lrc/.krc/.qrc 放进歌曲文件夹后点「配」）</div>
+          </template>
+        </aside>
+      </div>
+
+      <!-- 批量操作条 -->
+      <div v-if="store.selected.length" class="batchbar">
+        <span class="batch-count">已选 {{ store.selected.length }} 首</span>
+        <button class="btn ghost thin" @click="store.batchFav(true)">♥ 收藏</button>
+        <button class="btn ghost thin" @click="store.batchFav(false)">取消收藏</button>
+        <select class="sel thin" @change="store.batchRate(Number(($event.target as HTMLSelectElement).value)); ($event.target as HTMLSelectElement).value = ''">
+          <option value="" disabled selected>打星…</option>
+          <option :value="2">★ 1</option>
+          <option :value="4">★★ 2</option>
+          <option :value="6">★★★ 3</option>
+          <option :value="8">★★★★ 4</option>
+          <option :value="10">★★★★★ 5</option>
+          <option :value="0">清除评分</option>
+        </select>
+        <select class="sel thin" @change="store.batchAddTo(Number(($event.target as HTMLSelectElement).value)); ($event.target as HTMLSelectElement).value = ''">
+          <option value="" disabled selected>＋歌单…</option>
+          <option v-for="p in store.playlists.filter(x => x.kind === 'manual')" :key="p.id" :value="p.id">{{ p.name }}</option>
+        </select>
+        <button class="btn ghost thin" @click="store.batchQueue()">＋播放队列</button>
+        <button class="btn ghost thin" @click="store.batchRemove(false)">移出曲库</button>
+        <button class="btn ghost thin" @click="store.clearSelection()">取消选择</button>
+      </div>
+
+      <footer class="playerbar">
+        <div class="pb-cover">♪</div>
+        <div class="pb-meta">
+          <div class="pb-title">{{ player.current ? player.current.title : '选择歌曲开始播放' }}</div>
+          <div class="pb-sub">
+            {{ player.current ? (player.current.artist || '未知艺人') : '双击曲库行开始' }}
+            <span class="pb-engine">{{ player.engine === 'A' ? '引擎A·原生' : '引擎B·FFmpeg' }}</span>
+          </div>
+        </div>
+        <div class="pb-controls">
+          <span class="pb-btn" @click="player.prev()">⏮</span>
+          <span class="pb-play" @click="player.toggle()">{{ player.playing ? '⏸' : '▶' }}</span>
+          <span class="pb-btn" @click="player.next()">⏭</span>
+        </div>
+        <div class="pb-progress">
+          <span>{{ fmtTime(player.position) }}</span>
+          <div class="pb-track" @click="seekClick"><div class="pb-fill" :style="{ width: progressPct }" /></div>
+          <span>{{ fmtTime(player.duration) }}</span>
+        </div>
+        <div class="pb-extra">
+          <span class="pb-mini-btn" :class="{ on: player.current?.favorite }" @click="player.current && store.favRow(player.current)">♥</span>
+          <span class="pb-mini-btn" @click="modeCycle">{{ MODE_LABELS[player.mode] }}</span>
+          <span class="pb-mini-btn" :class="{ on: lyricWinState.open }" @click="toggleDesktopLyric()">词</span>
+          <span class="pb-mini-btn" :class="{ on: miniState.open }" @click="openMini()">浮</span>
+          <span class="pb-mini-btn" :class="{ on: player.queueOpen }" @click="player.queueOpen = !player.queueOpen">队列</span>
+          <input
+            class="pb-volume"
+            type="range"
+            min="0"
+            max="100"
+            :value="Math.round(player.volume * 100)"
+            @input="onVolume"
+          />
+        </div>
+      </footer>
+    </div>
+  </div>
+  </div>
+</template>

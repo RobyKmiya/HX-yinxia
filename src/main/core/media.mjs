@@ -1,0 +1,87 @@
+// 音匣 · 引擎B 解码泵（M1）：ffmpeg 子进程 → PCM(f32le) → 渲染层
+// 不依赖 electron，可独立测试。DSD 无 dsd2pcm 滤镜的构建走滤波链降频。
+import { spawn } from 'node:child_process'
+import { existsSync } from 'node:fs'
+
+const ENGINE_B_FORMATS = new Set(['ape', 'wv', 'tta', 'dsf', 'dff', 'wma', 'aiff', 'aif'])
+const DSD_FORMATS = new Set(['dsf', 'dff'])
+
+export function needsEngineB(format) {
+  return ENGINE_B_FORMATS.has((format || '').toLowerCase())
+}
+
+/**
+ * 构造 ffmpeg 解码参数。targetRate 必须等于渲染层 AudioContext 采样率。
+ * DSD：ffmpeg 解出 DSD 字节流（u8，无 dsd2pcm 滤镜），用 highpass 去 DC + 低通 + 重采样降为 PCM。
+ */
+export function buildDecodeArgs(path, targetRate, { seekSec = 0 } = {}) {
+  const ext = (path.split('.').pop() || '').toLowerCase()
+  const filters = DSD_FORMATS.has(ext)
+    ? `highpass=f=20,lowpass=f=22000,aresample=${targetRate}:first_pts=0`
+    : `aresample=${targetRate}:first_pts=0`
+  const seek = seekSec > 0 ? ['-ss', String(seekSec)] : []
+  return [
+    '-v', 'error',
+    '-i', path,
+    ...seek,
+    '-map', '0:a:0',
+    '-af', filters,
+    '-ac', '2', // worklet 固定按交错立体声消费
+    '-f', 'f32le',
+    '-acodec', 'pcm_f32le',
+    '-'
+  ]
+}
+
+/**
+ * 启动解码泵。onChunk(Buffer) 回调（不要保存引用，用完即弃）；
+ * onEnd({code, stderr}) 在 ffmpeg 退出时回调。
+ * 返回 { kill(), proc }。
+ */
+export function startDecodePump(ffmpegPath, path, targetRate, onChunk, onEnd, { seekSec = 0 } = {}) {
+  if (!existsSync(ffmpegPath)) {
+    onEnd?.({ code: -1, stderr: 'ffmpeg.exe 不存在' })
+    return { kill() {} }
+  }
+  const proc = spawn(ffmpegPath, buildDecodeArgs(path, targetRate, { seekSec }), {
+    windowsHide: true,
+    stdio: ['ignore', 'pipe', 'pipe']
+  })
+  let stderrTail = ''
+  proc.stderr.on('data', (d) => {
+    stderrTail = (stderrTail + d.toString()).slice(-2000)
+  })
+  proc.stdout.on('data', (chunk) => onChunk?.(chunk))
+  const finish = (code) => {
+    onEnd?.({ code, stderr: stderrTail })
+  }
+  proc.on('close', (code) => finish(code))
+  proc.on('error', (err) => finish(-1, (stderrTail = String(err.message || err))))
+  return {
+    kill: () => {
+      try {
+        proc.kill()
+      } catch {}
+    }
+  }
+}
+
+/** 用 ffmpeg 解析时长（DB 缺 duration 时兜底，如某些 DSD/WMA）：跑完读 stderr 的 time=。 */
+export function probeDuration(ffmpegPath, path) {
+  return new Promise((resolve) => {
+    if (!ffmpegPath || !existsSync(ffmpegPath)) return resolve(null)
+    const p = spawn(ffmpegPath, ['-v', 'info', '-i', path, '-f', 'null', '-'], { windowsHide: true })
+    let err = ''
+    p.stderr.on('data', (d) => (err += d.toString()))
+    p.on('close', () => {
+      const times = [...err.matchAll(/time=(\d+):(\d+):(\d+\.\d+)/g)]
+      const last = times[times.length - 1]
+      if (last) {
+        resolve(Number(last[1]) * 3600 + Number(last[2]) * 60 + Number(last[3]))
+      } else {
+        resolve(null)
+      }
+    })
+    p.on('error', () => resolve(null))
+  })
+}
