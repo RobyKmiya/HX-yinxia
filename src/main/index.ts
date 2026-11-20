@@ -1,7 +1,7 @@
 // 音匣 · 主进程入口（M0 曲库 + M1 播放引擎）
 import { app, BrowserWindow, ipcMain, dialog, Tray, Menu, nativeImage, screen } from 'electron'
 import { join, normalize } from 'node:path'
-import { existsSync, readFileSync, appendFileSync, mkdirSync } from 'node:fs'
+import { existsSync, readFileSync, appendFileSync, mkdirSync, statSync, renameSync } from 'node:fs'
 
 // 本机（win32 26200）Chromium 沙箱被系统策略强杀：无 --no-sandbox 时浏览器进程
 // 以 RESULT_CODE_KILLED_BAD_MESSAGE(3) 退出，实测 --no-sandbox 可用（2026-11-20）。
@@ -41,11 +41,26 @@ import { exportM3U, exportM3UCopy, importM3U } from './core/m3u.mjs'
 import { autoPairLyrics, parseLyricText } from './core/lyrics.mjs'
 
 // 启动取证日志（无论从 shell/资源管理器/快捷方式启动都可查）
+// 轮转：超过 2MB 就把当前档挤成 main-boot.log.1（只留一份旧档），
+// 保证最近现场永远在 main-boot.log 里，且日志不会无限膨胀。
 const BOOT_LOG = join(DATA_DIR, 'main-boot.log')
+const BOOT_LOG_MAX = 2 * 1024 * 1024
+let bootLogBytes = -1
 function bootLog(msg) {
   try {
     mkdirSync(DATA_DIR, { recursive: true })
-    appendFileSync(BOOT_LOG, `${new Date().toISOString()} ${msg}\n`)
+    if (bootLogBytes < 0) bootLogBytes = existsSync(BOOT_LOG) ? statSync(BOOT_LOG).size : 0
+    if (bootLogBytes > BOOT_LOG_MAX) {
+      try {
+        renameSync(BOOT_LOG, `${BOOT_LOG}.1`)
+        bootLogBytes = 0
+      } catch {
+        /* 轮转失败不阻断写日志，下次再试 */
+      }
+    }
+    const line = `${new Date().toISOString()} ${msg}\n`
+    appendFileSync(BOOT_LOG, line)
+    bootLogBytes += Buffer.byteLength(line)
   } catch {}
 }
 

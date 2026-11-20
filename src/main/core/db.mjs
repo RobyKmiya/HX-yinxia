@@ -89,13 +89,84 @@ CREATE TABLE IF NOT EXISTS jobs (
 );
 `
 
+/**
+ * 基线 schema 版本。SCHEMA（上面那段）就是 v1 的全貌。
+ * 之后的任何表/列变更都必须新增一条 MIGRATION，不要直接改 SCHEMA，
+ * 否则老用户的曲库会与代码脱节。
+ */
+export const SCHEMA_VERSION = 1
+
+/**
+ * 增量迁移表：{ to: 目标版本, up(db) { ... } }
+ * 约定：from = to - 1，必须幂等失败即中止（跑在事务里，抛错整体回滚）。
+ * 示例（M5 启用时按需追加）：
+ *   { to: 2, up: (db) => db.exec('ALTER TABLE tracks ADD COLUMN label TEXT') }
+ */
+export const MIGRATIONS = [
+  // 目前无增量迁移：v1 即基线
+]
+
+/** 现有库里是否已有音匣的表（用来区分「全新空库」和「历史库认领」） */
+function hasExistingSchema(db) {
+  const row = db
+    .prepare("SELECT count(*) AS c FROM sqlite_master WHERE type='table' AND name='tracks'")
+    .get()
+  return row && row.c > 0
+}
+
+/**
+ * 把库迁到 SCHEMA_VERSION。
+ * - user_version=0（全新库 / M0–M4 历史库）→ 建基线表并认领为 v1，不动任何既有数据
+ * - user_version>0 且落后 → 逐级跑 MIGRATIONS，跑之前留 .bak-v{n} 快照
+ * @returns {{from:number,to:number,applied:number[],backup:string|null}}
+ */
+export function migrate(db) {
+  const from = db.pragma('user_version', { simple: true })
+  if (from > SCHEMA_VERSION) {
+    throw new Error(
+      `曲库版本 ${from} 高于本程序支持的 ${SCHEMA_VERSION}，请升级音匣后再打开（避免降级损坏数据）`
+    )
+  }
+
+  // 基线：空库与历史库都走这里（CREATE IF NOT EXISTS 对已有表无副作用）
+  if (from === 0) {
+    db.exec(SCHEMA)
+    db.pragma(`user_version = ${SCHEMA_VERSION}`)
+    return { from: 0, to: SCHEMA_VERSION, applied: [], backup: null }
+  }
+
+  const pending = MIGRATIONS.filter((m) => m.to > from).sort((a, b) => a.to - b.to)
+  if (!pending.length) return { from, to: from, applied: [], backup: null }
+
+  // 真要改结构了，先落一份快照（只在历史库上做，空库没数据不值得备份）
+  let backup = null
+  if (hasExistingSchema(db)) {
+    const file = db.name
+    backup = `${file}.bak-v${from}-${Date.now()}`
+    db.exec(`VACUUM INTO '${backup.replace(/'/g, "''")}'`)
+  }
+
+  const applied = []
+  for (const m of pending) {
+    db.transaction(() => {
+      m.up(db)
+      db.pragma(`user_version = ${m.to}`)
+    })()
+    applied.push(m.to)
+  }
+  return { from, to: applied[applied.length - 1], applied, backup }
+}
+
 /** 打开（并初始化）曲库数据库。dataDir 不存在会自动创建。 */
 export function openDb(dataDir) {
   mkdirSync(dataDir, { recursive: true })
   const db = new Database(join(dataDir, 'library.db'))
   db.pragma('journal_mode = WAL')
   db.pragma('foreign_keys = ON')
-  db.exec(SCHEMA)
+  const result = migrate(db)
+  if (result.applied.length) {
+    console.log(`[db] 迁移 v${result.from} → v${result.to}${result.backup ? `（快照 ${result.backup}）` : ''}`)
+  }
   return db
 }
 
