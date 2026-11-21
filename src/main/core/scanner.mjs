@@ -59,6 +59,15 @@ export function collectAudioFiles(folders) {
  */
 export async function scanFolders(db, folders, coversDir, onProgress) {
   const files = collectAudioFiles(folders)
+  // 目录级命名方向预投票（同目录整批同向，见 guessArtistTitleConvention）
+  const stemsByDir = new Map()
+  for (const f of files) {
+    const d = dirnameOf(f)
+    if (!stemsByDir.has(d)) stemsByDir.set(d, [])
+    stemsByDir.get(d).push(basename(f, extname(f)))
+  }
+  const convByDir = new Map()
+  for (const [d, stems] of stemsByDir) convByDir.set(d, guessArtistTitleConvention(stems))
   const seen = new Set()
   let added = 0
   let updated = 0
@@ -72,7 +81,7 @@ export async function scanFolders(db, folders, coversDir, onProgress) {
     const file = files[i]
     onProgress?.({ total: files.length, done: i, file: basename(file) })
     try {
-      const row = await buildTrackRow(file, coversDir)
+      const row = await buildTrackRow(file, coversDir, convByDir.get(dirnameOf(file)))
       seen.add(file)
       const existing = db.prepare('SELECT id FROM tracks WHERE path=?').get(file)
       upsert.run(row)
@@ -82,7 +91,7 @@ export async function scanFolders(db, folders, coversDir, onProgress) {
       // 这里必须把原因留痕：旧版静默吞掉，导致「元数据全空」半年无人发现。
       errors.push(`${file}: 标签解析失败已按文件名兜底 — ${err.message}`)
       try {
-        const row = buildFallbackRow(file)
+        const row = buildFallbackRow(file, convByDir.get(dirnameOf(file)))
         seen.add(file)
         const existing = db.prepare('SELECT id FROM tracks WHERE path=?').get(file)
         upsert.run(row)
@@ -175,8 +184,49 @@ export function toScalar(v) {
   return v
 }
 
+/** 音质噪声括注（上传者把音质标注跟在文件名里）：剥离用 */
+const QUALITY_TAG_RE = /【[^】]*(?:Hi-Res|hi-res|无损|黑胶|试听|4K|24bit|192k|320k)[^】]*】/gi
+
+/**
+ * 同目录命名方向投票（0.4.4）：无标签文件的「 - 」拆分方向整批一致（同一上传者/压制者）。
+ * 信号：①【Hi-Res/无损/黑胶…】音质标签所在侧 = 艺人侧；②「」『』曲名引注起始侧 = 曲名侧。
+ * 返回 'artist-first'（艺人在前，业界惯例默认）| 'title-first'（曲名在前，本批实测）。
+ */
+export function guessArtistTitleConvention(stems) {
+  let titleFirst = 0
+  let artistFirst = 0
+  for (const raw of stems) {
+    const stem = String(raw)
+    const idx = stem.indexOf(' - ')
+    if (idx <= 0) continue
+    const left = stem.slice(0, idx).trim()
+    const right = stem.slice(idx + 3).trim()
+    if (!left || !right) continue
+    const leftQ = QUALITY_TAG_RE.test(left)
+    const rightQ = QUALITY_TAG_RE.test(right)
+    if (rightQ && !leftQ) titleFirst++      // 音质标注在右 → 艺人在右 → 曲名在左
+    else if (leftQ && !rightQ) artistFirst++
+    if (/^[「『]/.test(left) && !/^[「『]/.test(right)) titleFirst++  // 曲名引注在左
+    else if (/^[「『]/.test(right) && !/^[「『]/.test(left)) artistFirst++
+  }
+  return titleFirst > artistFirst ? 'title-first' : 'artist-first'
+}
+
+/** 按命名方向拆「艺人/曲名」，并剥离音质噪声括注；无 ' - ' 时返回 null（调用方整名兜底） */
+export function splitArtistTitle(stem, convention) {
+  const dash = String(stem).split(' - ')
+  if (dash.length < 2 || /^\d{1,3}$/.test(dash[0].trim())) return null
+  const strip = (x) => String(x).replace(QUALITY_TAG_RE, '').replace(/\s{2,}/g, ' ').trim()
+  const left = strip(dash[0])
+  const right = strip(dash.slice(1).join(' - '))
+  if (!left || !right) return null
+  return convention === 'title-first'
+    ? { title: left, artist: right }
+    : { artist: left, title: right }
+}
+
 /** 解析单个音频文件 → tracks 表行参数（含封面提取与文件名兜底） */
-export async function buildTrackRow(file, coversDir) {
+export async function buildTrackRow(file, coversDir, convention = 'artist-first') {
   const meta = await parseFile(file, { duration: true })
   const c = meta.common || {}
   c.title = fixMojibake(c.title)
@@ -192,18 +242,20 @@ export async function buildTrackRow(file, coversDir) {
   let trackNoFallback = null
   if (!title) {
     const stem = base.slice(0, base.length - extname(base).length)
-    const dash = stem.split(' - ')
-    if (dash.length >= 2) {
-      const head = dash[0].trim()
-      if (/^\d{1,3}$/.test(head)) {
-        trackNoFallback = parseInt(head, 10)
-        title = dash.slice(1).join(' - ').trim()
-      } else {
-        artist = artist || head
-        title = dash.slice(1).join(' - ').trim()
-      }
+    // 数字曲号头（"01 - Title"）任何命名方向下都是曲号，先于方向判定处理
+    const headDash = stem.match(/^(\d{1,3})\s+-\s+(.+)$/)
+    if (headDash) {
+      trackNoFallback = parseInt(headDash[1], 10)
+      title = headDash[2].trim()
     } else {
-      title = stem.trim()
+      const split = splitArtistTitle(stem, convention)
+      if (split) {
+        artist = artist || split.artist
+        title = title || split.title
+      } else {
+        title = stem.replace(QUALITY_TAG_RE, '').replace(/\s{2,}/g, ' ').trim()
+      }
+      if (artist && !title) title = stem.trim()
     }
   }
 
@@ -253,16 +305,16 @@ export async function buildTrackRow(file, coversDir) {
 }
 
 /** 解析失败时的文件名兜底行（引擎B 格式播放时补测时长） */
-export function buildFallbackRow(file) {
+export function buildFallbackRow(file, convention = 'artist-first') {
   const base = basename(file)
   const ext = extname(base).slice(1).toLowerCase()
   const stem = base.slice(0, base.length - extname(base).length)
-  const dash = stem.split(' - ')
-  let title = stem.trim()
+  let title = stem.replace(QUALITY_TAG_RE, '').replace(/\s{2,}/g, ' ').trim()
   let artist = null
-  if (dash.length >= 2 && !/^\d{1,3}$/.test(dash[0].trim())) {
-    artist = dash[0].trim()
-    title = dash.slice(1).join(' - ').trim()
+  const split = splitArtistTitle(stem, convention)
+  if (split) {
+    artist = split.artist
+    title = split.title
   }
   const stat = statSync(file)
   return {
