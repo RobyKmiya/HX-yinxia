@@ -440,6 +440,11 @@ html[data-acrylic='on'] .bg-layer { opacity: 0.42; }
 .pl-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pl-count { font-size: 11px; color: var(--text-faintest); }
 .pl-del { color: var(--fav-idle); cursor: pointer; font-size: 12px; }
+.pl-del.armed {
+  background: var(--fav); color: #fff; border-radius: 6px;
+  padding: 2px 6px; font-weight: 700; font-size: 11px;
+  animation: rise 0.18s ease both;
+}
 .pl-del:hover { color: var(--fav); }
 .pl-new { display: flex; gap: 6px; margin-top: 6px; }
 .pl-new-input {

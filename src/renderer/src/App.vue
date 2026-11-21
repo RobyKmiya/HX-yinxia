@@ -86,6 +86,20 @@ const mainBgCss = computed(() => {
   if (bg.value.mode === 'live') return 'transparent'
   return GRADIENTS[bg.value.gradientId] || GRADIENTS.g1
 })
+// ---- 0.4.3 歌单删除两段式：✕ 点一下原地变「确认?」，再点才删（2.6s 未确认自动还原） ----
+const plArmId = ref<number | null>(null)
+let plArmTimer: ReturnType<typeof setTimeout> | undefined
+function armPlaylistDelete(id: number) {
+  plArmId.value = id
+  clearTimeout(plArmTimer)
+  plArmTimer = setTimeout(() => { plArmId.value = null }, 2600)
+}
+async function delPlaylistArmed(id: number) {
+  clearTimeout(plArmTimer)
+  plArmId.value = null
+  await store.deletePlaylistById(id)
+}
+
 // ---- 0.4.0 外观（主题色/玻璃/动效/亚克力） ----
 const appearance = ref({ ...DEFAULT_APPEARANCE })
 const themeOrder = Object.keys(THEMES)
@@ -563,7 +577,8 @@ watch(activeLyricIdx, (i) => {
           <span class="pl-kind">{{ p.kind === 'smart' ? '智' : '歌' }}</span>
           <span class="pl-name">{{ p.name }}</span>
           <span class="pl-count">{{ p.count }}</span>
-          <span class="pl-del" @click.stop="store.deletePlaylistById(p.id)">✕</span>
+          <span v-if="plArmId === p.id" class="pl-del armed" @click.stop="delPlaylistArmed(p.id)">确认?</span>
+          <span v-else class="pl-del" @click.stop="armPlaylistDelete(p.id)">✕</span>
         </div>
         <div class="pl-new">
           <input v-model="newPlaylistName" class="pl-new-input" placeholder="新歌单名…" @keyup.enter="addPlaylist" />

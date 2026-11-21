@@ -260,7 +260,7 @@ export const useLibraryStore = defineStore('library', {
       await this.loadPlaylists()
     },
     async deletePlaylistById(id: number) {
-      if (!confirm('删除该歌单？（不删除歌曲文件）')) return
+      // 0.4.3：确认改在 ✕ 原地两段式完成（第一下 armed、第二下才删），不再弹对话框
       await window.yinxia.deletePlaylist(id)
       if (this.activePlaylistId === id) {
         this.context = 'library'
