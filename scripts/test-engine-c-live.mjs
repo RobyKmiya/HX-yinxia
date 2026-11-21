@@ -50,20 +50,22 @@ ok(st0.available === true, 'cStatus.available = true（侧车随包/工程就位
 const devs = await evaluate(`window.yinxia.cDevices()`)
 ok(Array.isArray(devs) && devs.length >= 1, `cDevices 枚举 ${devs.length} 台输出设备`)
 
-// 1) 灌库（首次运行 data/ 为空）：加入 M1 样本目录并等扫描完成
+// 1) 曲库就绪（已有曲目直接用；空库才灌 M1 样本目录，避免污染正式库）
 const addRes = await evaluate(`
 (async () => {
-  await window.yinxia.addFolder('D:/DSH/yinxia/.smoke/samples-m1')
-  for (let k = 0; k < 50; k++) {
-    await new Promise(r => setTimeout(r, 100))
-    const q = await window.yinxia.listTracks({ limit: 200 })
-    if (q.total >= 10) return { total: q.total }
+  let q = await window.yinxia.listTracks({ limit: 200 })
+  if (q.total === 0) {
+    await window.yinxia.addFolder('D:/DSH/yinxia/.smoke/samples-m1')
+    for (let k = 0; k < 50; k++) {
+      await new Promise(r => setTimeout(r, 100))
+      q = await window.yinxia.listTracks({ limit: 200 })
+      if (q.total >= 10) break
+    }
   }
-  const q = await window.yinxia.listTracks({ limit: 200 })
   return { total: q.total }
 })()
 `)
-ok(addRes.total >= 10, `曲库就绪（${addRes.total} 首）`, JSON.stringify(addRes))
+ok(addRes.total >= 1, `曲库就绪（${addRes.total} 首）`, JSON.stringify(addRes))
 
 // 2) 选设备：声明格式能覆盖曲库里某首 wav/flac 的采样率
 const pickRes = await evaluate(`
