@@ -3,6 +3,7 @@
 // 引擎B：ffmpeg→PCM(f32le)→AudioWorklet 环形缓冲（ape/wv/tta/dsf/dff/wma/aiff，以及A失败时的兜底）
 // 引擎C：WASAPI 独占输出（主进程解码→侧车直出 DAC；PCM 整数直通 / DSD→DoP；EQ 不经过）
 import type { TrackRow } from '../types'
+import { computeHeadroomDb, dbToGain } from './headroom'
 
 const TRY_A_FIRST = new Set(['mp3', 'wav', 'flac', 'ogg', 'opus', 'm4a', 'aac'])
 const ALWAYS_B = new Set(['ape', 'wv', 'tta', 'dsf', 'dff', 'wma', 'aiff', 'aif'])
@@ -21,6 +22,14 @@ export function isDsdFormat(format: string): boolean {
 // （旧版消费按声道 -2/帧，缓冲会被误判为空 → 实测只输出 50% 帧、一半音频块被填零，
 //   听感就是「嗡嗡的碎声」。改动此处务必用 scripts/test-worklet.mjs 回归。）
 const WORKLET_SRC = `
+// 软限幅：阈值以下逐样本恒等（透明），过冲段温柔饱和防硬削波刺耳
+const softclip = (x) => {
+  const T = 0.95
+  const a = 1 - T
+  const ax = Math.abs(x)
+  if (ax <= T) return x
+  return (x > 0 ? 1 : -1) * (T + a * Math.tanh((ax - T) / a))
+}
 class RingFeeder extends AudioWorkletProcessor {
   constructor(){
     super()
@@ -70,8 +79,8 @@ class RingFeeder extends AudioWorkletProcessor {
         else if (this.env > target) this.env = Math.max(target, this.env - step)
         if (this.count === 0) break
         if (target === 0 && this.env <= 0) break
-        o0[i] = this.buf[this.r] * this.gain * this.env; this.r = (this.r + 1) % this.cap
-        o1[i] = this.buf[this.r] * this.gain * this.env; this.r = (this.r + 1) % this.cap
+        o0[i] = softclip(this.buf[this.r] * this.gain * this.env); this.r = (this.r + 1) % this.cap
+        o1[i] = softclip(this.buf[this.r] * this.gain * this.env); this.r = (this.r + 1) % this.cap
         this.count--
         played++
       }
@@ -106,6 +115,8 @@ export class PlayerEngine {
   private ctx: AudioContext | null = null
   private gain: GainNode | null = null
   private eqInput: GainNode | null = null
+  private preGain: GainNode | null = null
+  private headroomDb = 0
   private eqFilters: BiquadFilterNode[] = []
   private rgGain: GainNode | null = null
   private eqBands: number[] = new Array(10).fill(0)
@@ -170,8 +181,10 @@ export class PlayerEngine {
       this.ctx = new AudioContext()
       this.gain = this.ctx.createGain()
       this.gain.connect(this.ctx.destination)
-      // 声音链：源 → eqInput → EQ×10 → rgGain(ReplayGain) → gain(音量) → 出口
+      // 声音链：源 → preGain(抗削波头部空间) → eqInput → EQ×10 → rgGain(ReplayGain) → gain(音量) → 出口
+      this.preGain = this.ctx.createGain()
       this.eqInput = this.ctx.createGain()
+      this.preGain.connect(this.eqInput)
       this.rgGain = this.ctx.createGain()
       this.rgGain.connect(this.gain)
       const freqs = [31, 62, 125, 250, 500, 1000, 2000, 4000, 8000, 16000]
@@ -189,6 +202,7 @@ export class PlayerEngine {
         prev = b
       }
       prev.connect(this.rgGain)
+      this.applyHeadroom()
     }
     if (!this.workletReady) {
       const blob = new Blob([WORKLET_SRC], { type: 'application/javascript' })
@@ -197,7 +211,7 @@ export class PlayerEngine {
         .then(() => {
           this.worklet = new AudioWorkletNode(this.ctx!, 'ring-feeder', { outputChannelCount: [2] })
           this.worklet.port.onmessage = (e) => this.onWorkletMsg(e.data)
-          this.worklet.connect(this.eqInput!)
+          this.worklet.connect(this.preGain!)
           // 引擎B PCM 流：IPC chunk → Float32 → worklet（buffer 转移，零拷贝）
           window.yinxia.onPcm((chunk) => {
             if (!this.worklet) return
@@ -271,6 +285,7 @@ export class PlayerEngine {
       opLabel: this.opLabel,
       opLatencyMs: this.opLatency,
       volume: this.gain?.gain.value ?? 0,
+      headroomDb: this.headroomDb,
       cRate: this.cRate,
       cBase: this.cBase,
       cFrames: this.cFrames,
@@ -293,7 +308,7 @@ export class PlayerEngine {
     const a = new Audio()
     a.preload = 'auto'
     const src = this.ensureCtx().createMediaElementSource(a)
-    src.connect(this.eqInput!)
+    src.connect(this.preGain!)
     this.els.push(a)
     return a
   }
@@ -505,7 +520,7 @@ export class PlayerEngine {
       force
     })
     if (!res.ok) throw new Error(res.reason || 'decode failed')
-    this.worklet!.port.postMessage({ type: 'gain', value: this.gain!.gain.value })
+    this.worklet!.port.postMessage({ type: 'gain', value: 1 }) // 音量由链上 gain 节点统一施加（旧版双重乘）
     await ctx.resume()
     this.playing = autoplay
     this.startTick()
@@ -579,12 +594,22 @@ export class PlayerEngine {
   private cGain(): number {
     if (!this.out.softVolume || this.cDop) return 1
     const rgFactor = this.rgEnabled ? Math.pow(10, (this.rgDb + this.rgPreamp) / 20) : 1
-    return Math.max(0, Math.min(4, this.volume * rgFactor))
+    // 独占模式钳到 ≤1.0：侧车整数路径没有浮点余量，>1 的增益在响段必硬削波
+    return Math.max(0, Math.min(1, this.volume * rgFactor))
   }
 
   private pushCVolume() {
     if (this.engine !== 'C') return
     window.yinxia.cControl({ action: 'volume', value: this.cGain() })
+  }
+
+  /** 抗削波头部空间：EQ 正增益 / RG 正增益取大者 → preGain 负补偿（引擎A/B 通用） */
+  private applyHeadroom() {
+    if (!this.ctx || !this.preGain) return
+    const need = computeHeadroomDb(this.eqBands, this.rgEnabled, this.rgDb, this.rgPreamp)
+    this.headroomDb = need
+    const g = dbToGain(-need)
+    this.preGain.gain.setTargetAtTime(g, this.ctx.currentTime, 0.05)
   }
 
   /** 10 段 EQ（dB，-12~+12），频点 31Hz~16kHz */
@@ -594,6 +619,7 @@ export class PlayerEngine {
     if (!this.ctx) return
     const now = this.ctx.currentTime
     this.eqFilters.forEach((f, i) => f.gain.setTargetAtTime(this.eqBands[i], now, 0.05))
+    this.applyHeadroom()
   }
 
   getEQ(): number[] {
@@ -609,6 +635,7 @@ export class PlayerEngine {
       const factor = enabled ? Math.pow(10, (this.rgDb + this.rgPreamp) / 20) : 1
       this.rgGain.gain.value = Math.max(0.01, Math.min(8, factor))
     }
+    this.applyHeadroom()
   }
 
   seek(sec: number) {

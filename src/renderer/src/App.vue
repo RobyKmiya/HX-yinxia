@@ -292,6 +292,15 @@ function switchNav(item: { key: string; label: string }) {
 
 // ---- 排序 / 视图 ----
 const sortEntries = computed(() => Object.entries(SORT_LABELS).map(([k, v]) => ({ k, v })))
+// EQ/ReplayGain 正增益预算 → 引擎 preGain 自动预衰减量（与 engine.applyHeadroom 同口径）
+const eqCompDb = computed(() => {
+  const bands = eq.value.enabled ? eq.value.bands : []
+  const rgOn = rg.value.enabled
+  const rgTotal = rgOn ? (player.current?.replayGain ?? 0) + (rg.value.preampDb || 0) : 0
+  const eqBoost = bands.length ? Math.max(0, ...bands.map((b) => b || 0)) : 0
+  const need = Math.max(0, eqBoost, rgTotal > 0 ? rgTotal : 0)
+  return need.toFixed(1)
+})
 function onViewSelect(e: Event) {
   const val = (e.target as HTMLSelectElement).value
   if (val.startsWith('view:')) {
@@ -399,6 +408,10 @@ function stars(r: number) {
   const full = Math.floor(r / 2)
   const half = r % 2 ? '½' : ''
   return '★'.repeat(full) + half
+}
+function coverUrl(t: TrackRow): string {
+  if (!t.cover) return ''
+  return `file:///${encodeURI(t.cover.replace(/\\/g, '/')).replace(/#/g, '%23')}`
 }
 function fmtTime(sec: number | null) {
   if (sec == null || Number.isNaN(sec)) return '—'
@@ -717,6 +730,7 @@ watch(activeLyricIdx, (i) => {
                 </select>
                 <button class="btn ghost thin" @click="eqPreset('默认')">重置</button>
               </div>
+              <div class="hint" v-if="eq.enabled">抗削波：已按最大正增益自动预衰减 {{ eqCompDb }}dB（高潮/爆点不再硬削波失真）</div>
               <div class="eq-bands" :class="{ off: !eq.enabled }">
                 <div v-for="(v, i) in eq.bands" :key="i" class="eq-band">
                   <span class="eq-val">{{ (v > 0 ? '+' : '') + v }}dB</span>
@@ -879,8 +893,8 @@ watch(activeLyricIdx, (i) => {
                 <th class="c-check"><input type="checkbox" :checked="store.selected.length === store.rows.length && store.rows.length > 0" @click="selectAllClick" /></th>
                 <th class="c-fav">♥</th>
                 <th class="c-rate">★</th>
+                <th class="c-cover">封面</th>
                 <th class="sortable" :class="{ on: store.sort === 'title_asc' }" @click="store.setSort('title_asc')">标题</th>
-                <th class="sortable" :class="{ on: store.sort === 'artist_asc' }" @click="store.setSort('artist_asc')">艺人</th>
                 <th class="sortable" :class="{ on: store.sort === 'album_asc' }" @click="store.setSort('album_asc')">专辑</th>
                 <th class="sortable" :class="{ on: store.sort === 'format_asc' }" @click="store.setSort('format_asc')">格式</th>
                 <th class="sortable" :class="{ on: store.sort === 'duration_desc' }" @click="store.setSort('duration_desc')">时长</th>
@@ -898,9 +912,17 @@ watch(activeLyricIdx, (i) => {
                 <td class="c-check"><input type="checkbox" :checked="store.selected.includes(t.id)" @click.stop="rowSel(t, i, $event)" /></td>
                 <td class="c-fav"><span class="fav" :class="{ on: !!t.favorite }" @click.stop="store.favRow(t)">♥</span></td>
                 <td class="c-rate"><span class="rate" :title="'左键循环全星，Ctrl+点击=半星'" @click.stop="rowStar(t, $event)">{{ stars(t.rating) }}</span></td>
-                <td class="t-title">{{ t.title }}</td>
-                <td>{{ t.artist || '—' }}</td>
-                <td>{{ t.album || '—' }}</td>
+                <td class="c-cover">
+                  <div class="cover-thumb">
+                    <img v-if="t.cover" :src="coverUrl(t)" loading="lazy" alt="" @error="($event.target as HTMLImageElement).style.display = 'none'" />
+                    <span v-else class="cover-fallback">♪</span>
+                  </div>
+                </td>
+                <td class="t-cell">
+                  <div class="t-title">{{ t.title }}</div>
+                  <div class="t-artist">{{ t.artist || '未知艺人' }}</div>
+                </td>
+                <td class="t-album">{{ t.album || '—' }}</td>
                 <td>
                   <span class="fmt">{{ t.format?.toUpperCase() }}</span>
                   <span v-if="(t.sampleRate || 0) >= 88200" class="hires">Hi-Res</span>

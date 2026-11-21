@@ -260,10 +260,28 @@ html[data-acrylic='on'] .bg-layer { opacity: 0.42; }
 .lib th.sortable { cursor: pointer; }
 .lib th.sortable:hover, .lib th.sortable.on { color: var(--primary); }
 .lib td {
-  padding: 10px 12px; border-bottom: 1px solid var(--line-soft);
+  padding: 7px 12px; border-bottom: 1px solid var(--line-soft);
   font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
   max-width: 320px;
+  vertical-align: middle;
 }
+/* 0.4.1 封面缩略图列：封面把行高撑到 ~60px，条目更舒展 */
+.c-cover { width: 56px; }
+.cover-thumb {
+  width: 44px; height: 44px; border-radius: 8px; overflow: hidden;
+  background: var(--grad);
+  display: flex; align-items: center; justify-content: center;
+  box-shadow: var(--shadow);
+  position: relative;
+}
+.cover-thumb img {
+  position: absolute; inset: 0; width: 100%; height: 100%;
+  object-fit: cover;
+}
+.cover-fallback { color: var(--on-primary); font-size: 18px; opacity: 0.9; }
+.t-cell { max-width: 340px; }
+.t-artist { font-size: 11px; color: var(--text-faint); margin-top: 2px; }
+.t-album { max-width: 240px; }
 .lib tbody tr { background: var(--card); }
 .lib tbody tr:hover { background: var(--row-hover); }
 .lib tbody tr.missing { opacity: 0.45; }

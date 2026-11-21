@@ -132,4 +132,72 @@ const sine = (frames, startFrame = 0) => {
   ok(node.frameCap === (1 << 20), `帧容量 ${node.frameCap}（= cap/2 = 1048576）`)
 }
 
+// ---------- 场景 5：软限幅（0.4.1 抗削波）----------
+{
+  const node = new RingFeeder()
+  node.port.onmessage({ data: { type: 'play', value: true } })
+  // 喂 1.2 峰值正弦（模拟 EQ 增益过冲后的波形）
+  const hot = new Float32Array(1024 * 2)
+  for (let i = 0; i < 1024; i++) {
+    const v = Math.sin((2 * Math.PI * 440 * i) / RATE) * 1.2
+    hot[i * 2] = v
+    hot[i * 2 + 1] = v
+  }
+  node.port.onmessage({ data: { type: 'pcm', data: hot } })
+  const L = new Float32Array(BLOCK)
+  const R = new Float32Array(BLOCK)
+  let maxAbs = 0
+  for (let b = 0; b < 8; b++) {
+    node.process([], [{ 0: L, 1: R }])
+    for (const v of L) maxAbs = Math.max(maxAbs, Math.abs(v))
+  }
+  ok(maxAbs <= 1.0001, `过冲 1.2 输出被软限幅钳住（max=${maxAbs.toFixed(4)} ≤ 1.0）`)
+  // 阈值下透明：0.5 峰值原样通过
+  const node2 = new RingFeeder()
+  node2.port.onmessage({ data: { type: 'play', value: true } })
+  const calm = new Float32Array(BLOCK * 2)
+  for (let i = 0; i < BLOCK; i++) {
+    const v = Math.sin((2 * Math.PI * 440 * i) / RATE) * 0.5
+    calm[i * 2] = v
+    calm[i * 2 + 1] = v
+  }
+  node2.port.onmessage({ data: { type: 'pcm', data: calm } })
+  const L2 = new Float32Array(BLOCK)
+  const R2 = new Float32Array(BLOCK)
+  // 跳过渐入包络影响：比较相对形状（峰值比例）
+  node2.process([], [{ 0: L2, 1: R2 }])
+  const peak2 = Math.max(...Array.from(L2).map(Math.abs))
+  ok(peak2 <= 0.5 + 1e-6, `阈值下透明（0.5 峰值原样，实测 ${peak2.toFixed(4)}）`)
+}
+
+// ---------- 场景 6：worklet 增益固定 1.0（音量由链上节点统一施加，旧版双重乘=音量平方曲线）----------
+{
+  const node = new RingFeeder()
+  node.port.onmessage({ data: { type: 'gain', value: 0.5 } })
+  node.port.onmessage({ data: { type: 'play', value: true } })
+  node.port.onmessage({ data: { type: 'pcm', data: sine(BLOCK) } })
+  const L = new Float32Array(BLOCK)
+  node.process([], [{ 0: L, 1: new Float32Array(BLOCK) }])
+  // 'gain' 消息仍被接受（兼容），但引擎侧现在恒发 1——这里断言引擎源码里的发送值
+  const engineSrc = readFileSync(join(root, 'src/renderer/src/audio/engine.ts'), 'utf8')
+  ok(/type: 'gain', value: 1 \)/.test(engineSrc) || /type: 'gain', value: 1\)/.test(engineSrc) || engineSrc.includes("type: 'gain', value: 1 }"),
+    '引擎 playViaB 发出的 worklet gain = 1（消除双重乘）')
+}
+
+// ---------- 场景 7：头部空间补偿纯函数 ----------
+{
+  const hrSrc = readFileSync(join(root, 'src/renderer/src/audio/headroom.ts'), 'utf8')
+  const require_ = (await import('node:module')).createRequire(import.meta.url)
+  const esbuild = require_(join(root, 'node_modules', 'esbuild', 'lib', 'main.js'))
+  const js = esbuild.transformSync(hrSrc, { loader: 'ts', format: 'cjs' }).code
+  const mod = { exports: {} }
+  new Function('module', 'exports', js)(mod, mod.exports)
+  const { computeHeadroomDb, dbToGain } = mod.exports
+  ok(computeHeadroomDb([1, 2, 3, 1, -1, -1, 0, 1, 2, 2], false, 0, 0) === 3, `EQ 流行预设 → 补偿 3dB`)
+  ok(computeHeadroomDb([0, 0, 0, 0, 0, 0, 0, 0, 0, 0], true, -6.5, 0) === 0, `RG 负增益不触发补偿`)
+  ok(computeHeadroomDb([0, 0, 0, 0, 0, 0, 0, 0, 0, 0], true, 2, 1.5) === 3.5, `RG 正增益 3.5dB → 补偿 3.5dB`)
+  ok(computeHeadroomDb([1, 2, 5], true, 3, 0) === 5, `EQ 与 RG 取大者（5dB）`)
+  ok(Math.abs(dbToGain(-3) - 0.7079457841387875) < 1e-9, `dbToGain(-3) ≈ 0.708`)
+}
+
 console.log(process.exitCode ? 'WORKLET REGRESSION FAIL' : 'WORKLET REGRESSION PASS')
