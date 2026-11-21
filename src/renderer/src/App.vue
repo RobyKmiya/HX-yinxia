@@ -127,12 +127,40 @@ const EQ_PRESETS: Record<string, number[]> = {
   高音增强: [0, 0, 0, 0, 0, 1, 2, 3, 4, 4],
   电子: [3, 2, 0, -1, 0, 1, 1, 0, 2, 3]
 }
+// ---- M6 顺序4：音频输出（引擎C WASAPI 独占） ----
+const out = ref({ engine: 'auto', device: 'default', dop: true, softVolume: true })
+const cDevices = ref<{ id: string; name: string; default: boolean; active: boolean }[]>([])
+const cStatus = ref<{ available: boolean; active: boolean; stream: any } | null>(null)
+async function loadOutputPanel() {
+  const s = (window as any).__yinxiaSettings
+  if (s?.output) out.value = { ...out.value, ...s.output }
+  try {
+    cDevices.value = (await window.yinxia.cDevices()) || []
+    cStatus.value = await window.yinxia.cStatus()
+  } catch { cStatus.value = { available: false, active: false, stream: null } }
+}
+async function outSet(patch: Record<string, any>) {
+  out.value = { ...out.value, ...patch }
+  const s = await window.yinxia.saveSettings({ output: { ...out.value } })
+  ;(window as any).__yinxiaSettings = s
+  player.applyAudioSettings()
+}
+function cBadgeText(): string {
+  const ci = player.cInfo
+  if (!ci) return '引擎C·独占'
+  const k = (ci.rate / 1000).toFixed(1).replace(/\.0$/, '')
+  if (ci.dop) return `引擎C·DoP×${ci.multiplier ?? '?'}（${ci.rate}Hz/32bit）`
+  return `引擎C·独占 ${k}k/${ci.bits || ci.container}bit`
+}
+
 async function syncSettingsToStores() {
   const s = await window.yinxia.getSettings()
   ;(window as any).__yinxiaSettings = s
   if (s.eq) eq.value = { ...s.eq }
   if (s.replayGain) rg.value = { ...s.replayGain }
+  if (s.output) out.value = { ...out.value, ...s.output }
   player.applyAudioSettings()
+  void loadOutputPanel()
 }
 async function eqSet(patch: Record<string, any>) {
   eq.value = { ...eq.value, ...patch }
@@ -629,6 +657,30 @@ watch(activeLyricIdx, (i) => {
               </div>
             </div>
             <div class="set-block">
+              <div class="set-title">音频输出（WASAPI 独占 / 引擎C）</div>
+              <div class="slider-row">
+                <span>输出引擎</span>
+                <select class="sel thin" :value="out.engine" @change="outSet({ engine: ($event.target as HTMLSelectElement).value })">
+                  <option value="auto">自动（引擎A/B）</option>
+                  <option value="C">WASAPI 独占（bit-perfect）</option>
+                </select>
+                <span>设备</span>
+                <select class="sel thin" :value="out.device" @change="outSet({ device: ($event.target as HTMLSelectElement).value })">
+                  <option value="default">默认输出设备</option>
+                  <option v-for="d in cDevices" :key="d.id" :value="d.id">{{ d.name }}{{ d.default ? '（默认）' : '' }}</option>
+                </select>
+              </div>
+              <div class="slider-row">
+                <label class="eq-toggle"><input type="checkbox" :checked="out.dop" @change="outSet({ dop: ($event.target as HTMLInputElement).checked })" /> DSD 走 DoP（独占直出原生 DSD）</label>
+                <label class="eq-toggle"><input type="checkbox" :checked="out.softVolume" @change="outSet({ softVolume: ($event.target as HTMLInputElement).checked })" /> 独占下软件音量</label>
+              </div>
+              <div class="slider-row">
+                <span class="hint" v-if="cStatus && !cStatus.available">⚠️ 独占组件缺失（侧车未随包安装），回退引擎A/B</span>
+                <span class="hint" v-else-if="player.engine === 'C' && player.cInfo">✔ 已独占：{{ cBadgeText() }}{{ out.dop ? '' : (out.softVolume ? ' · 软件音量' : ' · 直通（音量请在 DAC 上调）') }}；EQ 不生效（保持 bit-perfect）</span>
+                <span class="hint" v-else>独占模式按曲采样率/位深原样直出 DAC；设备不支持的格式自动回退引擎A/B。设置在下一曲生效。</span>
+              </div>
+            </div>
+            <div class="set-block">
               <div class="set-title">ReplayGain（响度均衡）</div>
               <div class="slider-row">
                 <label class="eq-toggle"><input type="checkbox" :checked="rg.enabled" @change="rgSet({ enabled: ($event.target as HTMLInputElement).checked })" /> 启用（按曲目增益拉齐响度）</label>
@@ -882,7 +934,7 @@ watch(activeLyricIdx, (i) => {
           <div class="pb-title">{{ player.current ? player.current.title : '选择歌曲开始播放' }}</div>
           <div class="pb-sub">
             {{ player.current ? (player.current.artist || '未知艺人') : '双击曲库行开始' }}
-            <span class="pb-engine">{{ player.engine === 'A' ? '引擎A·原生' : '引擎B·FFmpeg' }}</span>
+            <span class="pb-engine">{{ player.engine === 'A' ? '引擎A·原生' : player.engine === 'B' ? '引擎B·FFmpeg' : cBadgeText() }}</span>
           </div>
         </div>
         <div class="pb-controls">

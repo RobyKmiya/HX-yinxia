@@ -1,7 +1,7 @@
 // 音匣 · 播放状态（队列/模式/统计/无缝衔接编排）
 import { defineStore } from 'pinia'
 import type { PlayMode, TrackRow } from './types'
-import { engine, engineForFormat } from '../audio/engine'
+import { engine, engineForFormat, isDsdFormat } from '../audio/engine'
 
 function affinity(t: TrackRow): number {
   const now = Date.now()
@@ -49,7 +49,8 @@ export const usePlayerStore = defineStore('player', {
     playing: false,
     position: 0,
     duration: 0,
-    engine: 'A' as 'A' | 'B',
+    engine: 'A' as 'A' | 'B' | 'C',
+    cInfo: null as { rate: number; container: number; bits: number; channels: number; dop: boolean; multiplier: number | null } | null,
     mode: 'list' as PlayMode,
     volume: 0.9,
     /** 引擎B 跳转要重启解码泵，期间声音还没到（UI 据此显示「跳转中」） */
@@ -85,7 +86,15 @@ export const usePlayerStore = defineStore('player', {
       }
       engine.onEngineChange = (m) => {
         this.engine = m
+        if (m !== 'C') this.cInfo = null
       }
+      engine.onCInfo = (info) => {
+        this.cInfo = info
+      }
+      void window.yinxia.getSettings().then((s) => {
+        engine.setOutput(s?.output)
+        this.applyAudioSettings()
+      })
       // 引擎B 无缝接缝：音频已经在播下一首了，这里只更新元数据，绝不碰 worklet
       engine.onGapless = (path) => {
         const qi = this.queue.findIndex((x) => x.path === path)
@@ -126,6 +135,7 @@ export const usePlayerStore = defineStore('player', {
     applyAudioSettings() {
       const s = (window as any).__yinxiaSettings
       if (!s) return
+      engine.setOutput(s.output) // 引擎C 配置（engine/device/dop/softVolume）
       engine.setEQ(s.eq?.enabled ? s.eq.bands : new Array(10).fill(0))
       const rg = s.replayGain || {}
       const cur = this.current
@@ -252,6 +262,17 @@ export const usePlayerStore = defineStore('player', {
       }
     },
 
+    /** 引擎C 当前是否在 DoP 模式（预攒判断用） */
+    cDop(): boolean {
+      return !!this.cInfo?.dop
+    },
+    /** 引擎C 无缝衔接的格式一致性：同率/同声道；DoP 时下一首也须是 DSF */
+    cSameFormat(next: TrackRow): boolean {
+      if (!this.cInfo) return false
+      if (this.cInfo.dop) return isDsdFormat(next.format)
+      return (next.sampleRate || 0) === this.cInfo.rate && (next.channels ?? 2) === this.cInfo.channels
+    },
+
     seekTo(sec: number) {
       this.position = sec
       this.prerolledFor = -1 // seek 会重启解码泵，旧预解码作废
@@ -286,6 +307,27 @@ export const usePlayerStore = defineStore('player', {
       if (!this.duration || !this.playing) return
       const n = this.queue.length
       const remaining = this.duration - this.position
+
+      // 引擎C：同格式（同率/同位深/同声道 或同为 DoP）提前预攒，接缝由主进程续流完成
+      if (this.engine === 'C') {
+        if (remaining > 6 || remaining <= 0.15) return
+        if (this.mode === 'random' || this.mode === 'smart') return
+        if (!this.cInfo) return
+        const nextIdx = this.mode === 'one' ? this.index : (this.index + 1) % n
+        const next = this.queue[nextIdx]
+        if (!next || !this.cSameFormat(next)) return
+        if (this.prerolledFor === next.id) return
+        this.prerolledFor = next.id
+        void window.yinxia.prerollC({
+          path: next.path,
+          format: next.format,
+          rate: this.cInfo.rate,
+          bits: this.cInfo.bits,
+          channels: this.cInfo.channels,
+          dop: this.cDop()
+        })
+        return
+      }
 
       // 引擎B：提前 6 秒让主进程把下一首解出来攒着，接缝由主进程在解码结束时完成
       if (this.engine === 'B') {

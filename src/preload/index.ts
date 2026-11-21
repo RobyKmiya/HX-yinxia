@@ -29,6 +29,16 @@ contextBridge.exposeInMainWorld('yinxia', {
   onPcm: (cb) => ipcRenderer.on('player:pcm', (_e, chunk) => cb(chunk)),
   onDecodeEnd: (cb) => ipcRenderer.on('player:decode-end', (_e, info) => cb(info)),
 
+  // 引擎C：WASAPI 独占（M6 顺序4）
+  decodeC: (payload) => ipcRenderer.invoke('player:decode-c', payload),
+  prerollC: (payload) => ipcRenderer.invoke('player:preroll-c', payload),
+  cControl: (payload) => ipcRenderer.send('player:c-control', payload),
+  cDevices: () => ipcRenderer.invoke('player:c-devices'),
+  cFormats: (deviceId) => ipcRenderer.invoke('player:c-formats', deviceId),
+  cStatus: () => ipcRenderer.invoke('player:c-status'),
+  onCPos: (cb) => ipcRenderer.on('player:c-pos', (_e, p) => cb(p)),
+  onCEnded: (cb) => ipcRenderer.on('player:c-ended', (_e, p) => cb(p)),
+
   // 托盘 / 缩略图按钮
   setTray: (dataUrl) => ipcRenderer.invoke('app:set-tray', dataUrl),
   setThumbar: (icons) => ipcRenderer.invoke('app:set-thumbar', icons),

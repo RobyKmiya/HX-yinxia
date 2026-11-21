@@ -13,6 +13,7 @@ export interface TrackRow {
   lastPlayedAt: string | null
   sampleRate: number | null
   bitDepth: number | null
+  channels?: number | null
   cover: string | null
   addedAt: string
   missing: number
@@ -86,6 +87,25 @@ export interface YinxiaBridge {
   stopDecode: () => void
   onPcm: (cb: (chunk: Uint8Array) => void) => void
   onDecodeEnd: (cb: (info: { code: number; stderr: string }) => void) => void
+  // M6 顺序4：引擎C WASAPI 独占
+  decodeC: (payload: {
+    path: string
+    format: string
+    seekSec?: number
+    rate?: number | null
+    bits?: number | null
+    channels?: number | null
+    dop?: boolean
+    deviceId?: string | null
+    volume?: number
+  }) => Promise<{ ok: boolean; reason?: string; rate?: number; container?: number; bits?: number; channels?: number; dop?: boolean; multiplier?: number | null; bufferFrames?: number }>
+  prerollC: (payload: { path: string; format: string; rate?: number | null; bits?: number | null; channels?: number | null; dop?: boolean }) => Promise<{ ok: boolean; reason?: string; reused?: boolean }>
+  cControl: (payload: { action: 'pause' | 'resume' | 'seek' | 'volume' | 'stop'; value?: number }) => void
+  cDevices: () => Promise<{ id: string; name: string; default: boolean; active: boolean }[]>
+  cFormats: (deviceId: string | null) => Promise<{ deviceId?: string; name?: string; formats: [number, number, number, number][] }>
+  cStatus: () => Promise<{ available: boolean; active: boolean; stream: any }>
+  onCPos: (cb: (p: { frames: number; rate: number }) => void) => void
+  onCEnded: (cb: (p: { code: number; stderr?: string }) => void) => void
   setTray: (dataUrl: string) => Promise<boolean>
   setThumbar: (icons: { prev: string; playpause: string; next: string }) => Promise<boolean>
   onTrayAction: (cb: (action: string) => void) => void

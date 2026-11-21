@@ -2,6 +2,31 @@
 
 > 蓝白色调的本地音乐管理播放器。设计方案：`D:\DSH\ZCODE\designs-20261120\01-音匣-设计方案.md`
 
+## 0.3.0（2026-11-21，M6 顺序4）
+
+### 引擎C：WASAPI 独占输出（bit-perfect 直出 DAC）
+- Rust 侧车 `yinxia-wasapi.exe`（`wasapi` crate）：设备枚举 / 独占格式探测 / 事件驱动渲染 / stdio 帧协议（[type][len][payload] 帧 + JSON 行事件）
+- PCM 整数直通：按源采样率/位深/声道原样直出（16/24/32bit，容器自动协商 24-in-32 → 24 紧凑）；不 aresample、不动声道数，设备不支持即回退
+- DoP（DSD over PCM，DoP open Standard v1.1）：DSF 直读 → 位序归一（LSB-first 位反转）→ 打包（0x05/0xFA 标记按帧交替、同帧 L/R 同值、老位在 t0）→ DSD64→176.4k / 128→352.8k / 256→705.6k；单声道自动复制为立体声；DFF+DoP 明确报不支持（回退引擎B）
+- 设置面板「音频输出」：引擎切换 / 输出设备选择 / DoP 开关 / 独占下软件音量（ReplayGain 折算进整数增益，DoP/直通模式不施加）；播放栏徽标「引擎C·独占 96k/24」或「引擎C·DoP×64」
+- 无缝衔接：同格式预攒+主进程续流（DoP 标记相位跨曲连续）；格式不同走 drained 推进
+- seek = 侧车 flush（stop+reset+start，设备缓冲同步清空）+ 泵重启，位置流带 base 对齐
+- EQ 在独占模式不生效（保持 bit-perfect，面板有提示）；格式不支持/设备占用/独占被禁 → 自动回退引擎A/B
+
+### 实测踩坑与修复（独占+事件模式）
+- 整缓冲契约：唯一合法写入 = 每次事件提交整个缓冲；部分提交按可用量校验，padding 满即 AUDCLNT_E_BUFFER_SIZE_ERROR(0x88890016)
+- padding 不可靠：GetCurrentPadding 因驱动而异（DGM20 诚实 / Realtek 恒返回满缓冲），一切基于 padding 的防护都会误判 → 排空判定改帧数记账
+- 冷启动献祭轮：设备闲置后首个独占会话被部分驱动静默拒绝消费（事件风暴 → 中途楔死 → GetBuffer 悬挂）；open 前先做一次「init+start+提交单缓冲静音+stop+释放」的献祭轮唤醒，设备级状态跨进程有效
+- 事件风暴节流：设备不消费时事件 1kHz 连发，按半周期节流防数据灌成倍速
+- 位置流活性看门狗（6s 无心跳 → 判停摆 → code=-1 回退）；stdin 线程参数闸门（防畸形参数卡死 COM 探测）
+
+### 测试与工程
+- `test-sidecar.mjs` 14 项：协议/枚举/独占开播/协商一致/位置/暂停恢复/flush/drained/格式拒绝/无 panic
+- `test-dop.mjs` 22 项：DSF 头解析/位序归一/块级交错/标记交替/跨块相位/双容器/单声道复制/多声道拒绝
+- `test-engine-c.mjs` 15 项：管理器端到端（PCM 独占/seek/DoP 真机实播到 drained/DFF 拒绝/进程存活）
+- `test-engine-c-live.mjs` 11 项：应用内 CDP 验收（设备枚举/灌库/独占开播/徽标/seek/暂停恢复/回退）
+- 主冒烟 36 项回归全绿；`npm run build:sidecar` 一键编译并复制侧车；打包 `extraResources` 随包携带
+
 ## 0.2.0（2026-11-21）
 
 ### M5 转换中心 + 剪辑工作台

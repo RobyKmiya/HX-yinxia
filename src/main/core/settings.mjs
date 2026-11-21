@@ -13,6 +13,13 @@ export const DEFAULT_SETTINGS = {
     crossfadeSec: 0,
     replayGain: false
   },
+  output: {
+    // M6 顺序4：引擎C WASAPI 独占输出
+    engine: 'auto',       // auto（A/B 兜底）| C（优先独占，失败回退）
+    device: 'default',    // 'default' 或设备 ID
+    dop: true,            // DSD 走 DoP（独占下 DAC 原生 DSD）
+    softVolume: true      // 独占下软件音量（false=bit-perfect 直通，音量交给 DAC）
+  },
   lyric: {
     // D3：自动识别导入与配置
     autoPair: true,                 // 扫描时自动配对同名歌词

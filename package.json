@@ -1,7 +1,7 @@
 {
   "name": "yinxia",
   "productName": "音匣",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "音匣 YinXia —— 本地音乐管理播放器（蓝白主题）",
   "main": "out/main/index.js",
   "author": "ZCode",
@@ -22,7 +22,11 @@
     "test:clip": "node scripts/test-clip.mjs",
     "postinstall": "node scripts/fix-sqlite-prebuild.mjs || node -e \"process.exit(0)\"",
     "test:projects": "node scripts/test-projects.mjs",
-    "test:player": "node scripts/test-player-live.mjs"
+    "test:player": "node scripts/test-player-live.mjs",
+    "build:sidecar": "node scripts/build-sidecar.mjs",
+    "test:sidecar": "node scripts/test-sidecar.mjs",
+    "test:dop": "node scripts/test-dop.mjs",
+    "test:engine-c": "node scripts/test-engine-c.mjs"
   },
   "dependencies": {
     "better-sqlite3": "^13.2.0",
@@ -69,6 +73,12 @@
       "oneClick": true,
       "perMachine": false,
       "allowToChangeInstallationDirectory": false
-    }
+    },
+    "extraResources": [
+      {
+        "from": "resources/bin",
+        "to": "bin"
+      }
+    ]
   }
 }

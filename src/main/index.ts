@@ -51,6 +51,7 @@ import { computePeaks } from './core/waveform.mjs'
 import { decodeRange, exportClip, clipOutputPath, PREVIEW_LIMIT_SEC } from './core/clip.mjs'
 import { exportTimeline } from './core/timeline-export.mjs'
 import { saveProject, listProjects, loadProject, deleteProject, buildProjectFile, parseProjectFile, PROJECT_EXT } from './core/projects.mjs'
+import { EngineC } from './core/engineC.mjs'
 import { parseFile as parseAudioMeta } from 'music-metadata'
 
 // 启动取证日志（无论从 shell/资源管理器/快捷方式启动都可查）
@@ -102,6 +103,20 @@ let preFeed: FeedSlot | null = null // 预解码好的下一首（等接缝）
 let miniDragStart = null // mini 手动拖动起点 {x,y}
 const miniSnapEnabled = true
 let rgScanCancel = false // ReplayGain 批量扫描取消标志
+
+// 引擎C：WASAPI 独占输出（M6 顺序4）。侧车 exe 打包态在 resources/bin，开发态在 native/.../target/release
+function sidecarPath(): string | null {
+  const devPath = join(app.getAppPath(), 'native', 'yinxia-wasapi', 'target', 'release', 'yinxia-wasapi.exe')
+  const packedPath = join(process.resourcesPath || '', 'bin', 'yinxia-wasapi.exe')
+  const p = app.isPackaged ? packedPath : devPath
+  return existsSync(p) ? p : null
+}
+const engineC = new EngineC({
+  ffmpegPath: ffmpegPath() || '',
+  sidecarPath: sidecarPath(),
+  log: (m) => bootLog(m),
+  notify: (ch, payload) => send(ch, payload)
+})
 
 function send(channel, payload) {
   if (win && !win.isDestroyed()) win.webContents.send(channel, payload)
@@ -346,6 +361,7 @@ function stopDecode() {
     gaplessTimer = null
   }
   decodeToken++
+  engineC.stop() // 引擎C 的泵与独占流一并停掉（与引擎B 同一开关）
 }
 
 // ---------------- M5.1 转换中心：任务队列 ----------------
@@ -1258,6 +1274,25 @@ function registerIpc() {
     if (miniWin && !miniWin.isDestroyed()) miniWin.webContents.send('background:changed', payload)
   })
 
+  // ---- M6 顺序4：引擎C WASAPI 独占 ----
+  ipcMain.handle('player:decode-c', (_e, payload) => engineC.decodeC(payload || {}))
+  ipcMain.handle('player:preroll-c', (_e, payload) => engineC.prerollC(payload || {}))
+  ipcMain.handle('player:c-devices', () => engineC.listDevices())
+  ipcMain.handle('player:c-formats', (_e, deviceId) => engineC.listFormats(deviceId))
+  ipcMain.handle('player:c-status', () => ({
+    available: !!sidecarPath(),
+    active: !!engineC.stream,
+    stream: engineC.stream
+  }))
+  ipcMain.on('player:c-control', (_e, payload) => {
+    const { action, value } = payload || {}
+    if (action === 'pause') engineC.pause()
+    else if (action === 'resume') engineC.resume()
+    else if (action === 'seek') engineC.seek(Number(value) || 0)
+    else if (action === 'volume') engineC.setVolume(Number(value))
+    else if (action === 'stop') engineC.stop()
+  })
+
   // ---- M6：ReplayGain 扫描 ----
   ipcMain.handle('rg:scan', (e, ids) => {
     const ff = ffmpegPath()
@@ -1341,6 +1376,7 @@ if (!gotLock) {
   app.on('window-all-closed', () => {
     stopDecode()
     stopWatcher()
+    engineC.shutdown()
     if (lyricWin && !lyricWin.isDestroyed()) lyricWin.destroy()
     if (miniWin && !miniWin.isDestroyed()) miniWin.destroy()
     app.quit()

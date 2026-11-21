@@ -1,6 +1,7 @@
-// 音匣 · 双播放引擎（M1）
+// 音匣 · 播放引擎（M1 双引擎 + M6 顺序4 引擎C）
 // 引擎A：Chromium 原生 <audio>（mp3/wav/flac/ogg/opus/m4a/aac），双元素预加载实现无缝播放
 // 引擎B：ffmpeg→PCM(f32le)→AudioWorklet 环形缓冲（ape/wv/tta/dsf/dff/wma/aiff，以及A失败时的兜底）
+// 引擎C：WASAPI 独占输出（主进程解码→侧车直出 DAC；PCM 整数直通 / DSD→DoP；EQ 不经过）
 import type { TrackRow } from '../types'
 
 const TRY_A_FIRST = new Set(['mp3', 'wav', 'flac', 'ogg', 'opus', 'm4a', 'aac'])
@@ -8,6 +9,11 @@ const ALWAYS_B = new Set(['ape', 'wv', 'tta', 'dsf', 'dff', 'wma', 'aiff', 'aif'
 
 export function engineForFormat(format: string): 'A' | 'B' {
   return TRY_A_FIRST.has((format || '').toLowerCase()) ? 'A' : 'B'
+}
+
+export function isDsdFormat(format: string): boolean {
+  const f = (format || '').toLowerCase()
+  return f === 'dsf' || f === 'dff'
 }
 
 // AudioWorklet 源码（blob 加载）：交错 f32 环形缓冲 + 卡拉OK级低延迟消费
@@ -104,6 +110,7 @@ export class PlayerEngine {
   private rgGain: GainNode | null = null
   private eqBands: number[] = new Array(10).fill(0)
   private rgEnabled = false
+  private volume = 0.9
   private rgDb = 0
   private rgPreamp = 0
   private worklet: AudioWorkletNode | null = null
@@ -120,9 +127,19 @@ export class PlayerEngine {
   private awaitNeed = 1
   private autoplayAfterData = true
 
-  engine: 'A' | 'B' = 'A'
+  engine: 'A' | 'B' | 'C' = 'A'
   playing = false
   duration = 0
+  /** 引擎C 输出配置（store 在设置加载/变更时推送） */
+  out: { engine: string; device: string; dop: boolean; softVolume: boolean } = {
+    engine: 'auto', device: 'default', dop: true, softVolume: true
+  }
+  /** 引擎C 运行态（徽标/无缝衔接用） */
+  cRate = 0
+  cDop = false
+  private cBase = 0
+  private cFrames = 0
+  private cWired = false
   /** 每次 play/seek 递增，用于丢弃上一条解码流的迟到数据（跨曲污染） */
   private gen = 0
   /** 诊断用：最近一次 play/seek 的发起时刻与首个真实位置变化的耗时 */
@@ -135,7 +152,9 @@ export class PlayerEngine {
   private posOffset = 0
   onTick: (pos: number, dur: number) => void = () => {}
   onEnded: (completed: boolean) => void = () => {}
-  onEngineChange: (mode: 'A' | 'B') => void = () => {}
+  onEngineChange: (mode: 'A' | 'B' | 'C') => void = () => {}
+  /** 引擎C 协商结果（徽标展示） */
+  onCInfo: (info: { rate: number; container: number; bits: number; channels: number; dop: boolean; multiplier: number | null }) => void = () => {}
   /** seek 状态：true=已请求跳转但声音还没到位（引擎B 要重启解码泵，DSD 约 400ms） */
   onSeekState: (seeking: boolean) => void = () => {}
   /** 引擎B 无缝接缝发生时回调（已在播下一首，只需更新元数据，别碰 worklet） */
@@ -251,7 +270,12 @@ export class PlayerEngine {
       gen: this.gen,
       opLabel: this.opLabel,
       opLatencyMs: this.opLatency,
-      volume: this.gain?.gain.value ?? 0
+      volume: this.gain?.gain.value ?? 0,
+      cRate: this.cRate,
+      cBase: this.cBase,
+      cFrames: this.cFrames,
+      cDop: this.cDop,
+      outEngine: this.out.engine
     }
   }
 
@@ -303,6 +327,7 @@ export class PlayerEngine {
   get position(): number {
     if (this.engine === 'A' && this._elActive) return this._elActive.currentTime
     if (this.engine === 'B' && this.ctx) return Math.max(0, this.bSamples / this.ctx.sampleRate - this.posOffset)
+    if (this.engine === 'C') return Math.max(0, this.cBase + this.cFrames / (this.cRate || 1))
     return 0
   }
 
@@ -312,6 +337,15 @@ export class PlayerEngine {
     this.currentPath = track.path
     this.duration = track.duration || 0
     this.posOffset = 0
+    // 引擎C 优先（设置启用时）：失败自动回退 A/B，绝不让歌放不出来
+    if (this.wantC(track)) {
+      try {
+        await this.playViaC(track, seekSec)
+        return
+      } catch (err) {
+        console.warn('[engine] 引擎C不可用，回退 A/B:', (err as Error)?.message)
+      }
+    }
     const want = engineForFormat(track.format)
     this.stopAll()
     if (want === 'A') {
@@ -323,6 +357,78 @@ export class PlayerEngine {
       }
     }
     await this.playViaB(track.path, seekSec, true)
+  }
+
+  /** 是否该尝试引擎C（设置开启 + DSD 未禁 DoP） */
+  private wantC(track: TrackRow): boolean {
+    if (this.out.engine !== 'C') return false
+    if (isDsdFormat(track.format) && !this.out.dop) return false
+    return true
+  }
+
+  /** 引擎C 播放：主进程解码→侧车独占直出。失败抛错由 play() 回退 */
+  private async playViaC(track: TrackRow, seekSec: number): Promise<void> {
+    this.wireC()
+    // 先停掉引擎B 的解码槽（主进程 stopDecode 同时关引擎C 旧流，decodeC 随后重开）
+    window.yinxia.stopDecode()
+    if (this.worklet) this.worklet.port.postMessage({ type: 'play', value: false })
+    if (this._elActive) {
+      this._elActive.pause()
+      this._elActive.removeAttribute('src')
+    }
+    const dop = isDsdFormat(track.format) && this.out.dop
+    const res = await window.yinxia.decodeC({
+      path: track.path,
+      format: track.format,
+      seekSec,
+      rate: dop ? null : track.sampleRate ?? null,
+      bits: dop ? null : track.bitDepth ?? null,
+      channels: track.channels ?? null,
+      dop,
+      deviceId: this.out.device === 'default' ? null : this.out.device,
+      volume: this.cGain()
+    })
+    if (!res.ok || !res.rate) throw new Error(res.reason || 'engine-c-unavailable')
+    this.engine = 'C'
+    this.onEngineChange('C')
+    this.cRate = res.rate
+    this.cDop = !!res.dop
+    this.cBase = seekSec
+    this.cFrames = 0
+    this.bDrained = false
+    this.playing = true
+    this.startTick()
+    this.onCInfo({
+      rate: res.rate,
+      container: res.container || 32,
+      bits: res.bits || 0,
+      channels: res.channels || 2,
+      dop: this.cDop,
+      multiplier: res.multiplier ?? null
+    })
+  }
+
+  /** 引擎C 事件只挂一次（pos/ended 由主进程按当前流转发） */
+  private wireC() {
+    if (this.cWired) return
+    this.cWired = true
+    window.yinxia.onCPos((p) => {
+      this.cFrames = p.frames
+      this.cBase = (p as any).base ?? this.cBase
+      if (this.engine !== 'C') return
+      // 诊断：seek 发起到真实位置变化的耗时（与引擎B同口径）
+      if (this.opAt && this.firstPosAfterOp < 0) {
+        this.firstPosAfterOp = 1
+        this.opLatency = Date.now() - this.opAt
+        this.opAt = 0
+        this.onSeekState(false)
+      }
+    })
+    window.yinxia.onCEnded((p) => {
+      if (this.engine !== 'C') return
+      this.playing = false
+      this.onEnded(p.code === 0)
+    })
   }
 
   private async playViaA(track: TrackRow, seekSec: number): Promise<void> {
@@ -440,12 +546,15 @@ export class PlayerEngine {
   pause() {
     this.playing = false
     if (this.engine === 'A' && this._elActive) this._elActive.pause()
+    else if (this.engine === 'C') window.yinxia.cControl({ action: 'pause' })
     else if (this.worklet) this.worklet.port.postMessage({ type: 'play', value: false })
   }
 
   async resume(): Promise<void> {
     if (this.engine === 'A' && this._elActive) {
       await this._elActive.play()
+    } else if (this.engine === 'C') {
+      window.yinxia.cControl({ action: 'resume' })
     } else if (this.worklet) {
       this.worklet.port.postMessage({ type: 'play', value: true })
       await this.ensureCtx().resume()
@@ -454,7 +563,28 @@ export class PlayerEngine {
   }
 
   setVolume(v: number) {
+    this.volume = v
     if (this.gain) this.gain.gain.value = v
+    this.pushCVolume()
+  }
+
+  /** 设置输出配置（store 在设置加载/变更时调用） */
+  setOutput(cfg: { engine?: string; device?: string; dop?: boolean; softVolume?: boolean } | undefined) {
+    if (!cfg) return
+    this.out = { ...this.out, ...cfg }
+    this.pushCVolume()
+  }
+
+  /** 软件增益 = 音量 × ReplayGain（独占模式下由侧车整数施加；DoP/直通模式不施加） */
+  private cGain(): number {
+    if (!this.out.softVolume || this.cDop) return 1
+    const rgFactor = this.rgEnabled ? Math.pow(10, (this.rgDb + this.rgPreamp) / 20) : 1
+    return Math.max(0, Math.min(4, this.volume * rgFactor))
+  }
+
+  private pushCVolume() {
+    if (this.engine !== 'C') return
+    window.yinxia.cControl({ action: 'volume', value: this.cGain() })
   }
 
   /** 10 段 EQ（dB，-12~+12），频点 31Hz~16kHz */
@@ -488,6 +618,11 @@ export class PlayerEngine {
     if (this.engine === 'A' && this._elActive) {
       // 引擎A 是原生元素，直接改 currentTime；播放在下一帧就接上
       this._elActive.currentTime = sec
+    } else if (this.engine === 'C') {
+      // 引擎C：主进程 flush 侧车缓冲 + 重启解码泵（位置事件带新 base）
+      this.cBase = sec
+      this.cFrames = 0
+      window.yinxia.cControl({ action: 'seek', value: sec })
     } else if (this.currentPath) {
       // 引擎B 要重启解码泵（DSD 约 400ms）；暂停状态跳转不应自己开始播
       this.startViaB(this.currentPath, sec, this.playing)
@@ -499,12 +634,16 @@ export class PlayerEngine {
   stopAll() {
     this.stopTick()
     this.playing = false
-    window.yinxia.stopDecode()
+    window.yinxia.stopDecode() // 主进程同时停引擎B 泵与引擎C 泵/独占流
     if (this._elActive) {
       this._elActive.pause()
       this._elActive.removeAttribute('src')
     }
     if (this.worklet) this.worklet.port.postMessage({ type: 'play', value: false })
+    if (this.engine === 'C') {
+      this.cFrames = 0
+      this.cBase = 0
+    }
   }
 
   private startTick() {
