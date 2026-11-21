@@ -39,14 +39,18 @@ export const DEFAULT_SETTINGS = {
   lyricWin: { locked: true, width: 900, height: 150 },
   miniWin: { x: null, y: null, folded: false },
   background: {
-    mode: 'gradient',            // gradient | image
+    mode: 'gradient',            // gradient | image | live（流动渐变）
     gradientId: 'g1',
     imagePath: '',
+    liveId: 'aurora',            // live 模式的预设
     blur: 0, dim: 0, opacity: 100
   },
-  theme: {
-    background: 'bluewhite-1',      // 内置蓝白渐变编号
-    blur: 0, dim: 0, opacity: 100
+  appearance: {
+    // 0.4.0 观感升级：主题/材质/动效（与 background 壁纸层解耦）
+    themeId: 'bluewhite',        // THEMES 键（见 renderer theme.ts）
+    glass: true,                 // 应用内半透明玻璃层
+    motion: 'full',              // full | reduced | off
+    acrylic: false               // 主窗 Win11 亚克力（实验，重启生效）
   }
 }
 

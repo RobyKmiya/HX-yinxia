@@ -113,6 +113,10 @@ contextBridge.exposeInMainWorld('yinxia', {
   onBackgroundChanged: (cb) => ipcRenderer.on('background:changed', (_e, b) => cb(b)),
   backgroundSync: (payload) => ipcRenderer.send('background:sync', payload),
 
+  // 0.4.0 外观主题
+  appearanceSync: (payload) => ipcRenderer.send('appearance:sync', payload),
+  onAppearanceChanged: (cb) => ipcRenderer.on('appearance:changed', (_e, a) => cb(a)),
+
   // M5：转换中心
   convertFormats: () => ipcRenderer.invoke('convert:formats'),
   convertStart: (ids, opts) => ipcRenderer.invoke('convert:start', { ids, opts }),

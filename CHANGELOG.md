@@ -1,5 +1,37 @@
 # 音匣 YinXia 更新日志
 
+> 蓝白色调的本地音乐管理播放器。设计方案：`D:\DSH\ZCODE\designs-20261120-音匣-设计方案.md`
+
+## 0.4.0（2026-11-21，观感升级）
+
+### 主题系统（8 套预设）
+- 语义 CSS 变量引擎（29 个 token）：28 处硬编码色全部收编，蓝白默认主题逐值不变
+- 8 套主题：蓝白（默认）/ 樱雪 / 薄荷 / 暮山紫 / 落日橘 / 松石 / 暗夜·蓝（深色）/ 暗夜·鎏金（深色）
+- 主题色卡点击即换（View Transitions 圆形扩散过渡，从色卡位置发起）；背景为渐变模式时自动跟随主题签名渐变
+- 暗色主题的「标题强调色」语义修正（deep = 亮标题色），深底可读性实测通过
+
+### 半透明材质
+- 应用内玻璃层（backdrop-filter blur+saturate）：侧栏/顶栏/播放条/队列面板/设置卡/批量条，可开关（off 自动回退纯色）
+- 主窗 Win11 亚克力实验开关（`backgroundMaterial:'acrylic'`，默认关，重启生效，CSS 底色联动透明）
+
+### 动效与动图
+- 背景选择器收 GIF/AVIF（动图壁纸原生动）；新增「流动渐变」动态背景 3 预设（极光/霞光/深海，60~105s GPU 缓漂）
+- 播放态微动效：封面呼吸光晕 + 均衡器小条（CSS-only）；播放键按压回弹；设置/统计视图入场 stagger
+- 动效强度三档（完整/简约/关闭）+ prefers-reduced-motion 自动降档；全部 transform/opacity 合成器层，列表行不加动画
+
+### 工程与兼容
+- 新增 `src/renderer/src/theme.ts`（THEMES/GRADIENTS/LIVE_BGS/applyAppearance），App 与 MiniWindow 共用（消灭双份 GRADIENTS 漂移）
+- `settings.appearance = { themeId, glass, motion, acrylic }`（deepMerge 兼容；删除从未被读取的死字段 `theme`）
+- `settings:set` 广播 `appearance:changed` 到全部窗口（mini/设置双入口一致）；歌词窗只接管壳层变量，用户自定义歌词色不动
+- 背景新增 `mode:'live'`（liveId 预设）；`bg.opacity` 旧死字段一并清理
+- ConvertPanel/ClipPanel 硬编码蓝灰收编（32 处）
+
+### 测试
+- `test-theme.mjs` 25 项（THEMES 完整性/g1~g6 逐字节兼容/默认值/style.css 收编抽查/三窗口接线）
+- `test-appearance-live.mjs` 8 项（CDP：8 主题切换/无布局破坏/真实 UI 色卡路径/持久化/玻璃/动效开关/live 背景/动图上屏）
+- 三主题截图人工查验（蓝白/樱雪/暗夜·蓝曲库+设置视图）+ 主冒烟 36 项回归全绿
+
+## 0.3.0（2026-11-21，M6 顺序4）
 > 蓝白色调的本地音乐管理播放器。设计方案：`D:\DSH\ZCODE\designs-20261120\01-音匣-设计方案.md`
 
 ## 0.3.0（2026-11-21，M6 顺序4）

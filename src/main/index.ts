@@ -255,13 +255,16 @@ function setMiniFolded(folded) {
 
 function createWindow() {
   bootLog('createWindow: 开始建窗')
+  // Win11 亚克力实验开关（settings.appearance.acrylic）：创建窗口时定死，改动需重启生效
+  const wantAcrylic = !!(settings && (settings as any).appearance?.acrylic)
   win = new BrowserWindow({
     width: 1280,
     height: 820,
     minWidth: 980,
     minHeight: 640,
     title: '音匣 YinXia',
-    backgroundColor: '#F2F7FF',
+    backgroundColor: wantAcrylic ? '#00000000' : '#F2F7FF',
+    backgroundMaterial: wantAcrylic ? 'acrylic' : 'auto',
     autoHideMenuBar: true,
     show: false,
     webPreferences: {
@@ -270,7 +273,7 @@ function createWindow() {
       // 无缝衔接的换轨判定和歌词同步都会停摆（声音还在响，界面不动）。
       backgroundThrottling: false
     }
-  })
+  } as any)
   win.once('ready-to-show', () => win.show())
   win.on('closed', () => { win = null })
   if (process.env['ELECTRON_RENDERER_URL']) {
@@ -591,6 +594,12 @@ function registerIpc() {
   ipcMain.handle('settings:get', () => settings)
   ipcMain.handle('settings:set', (_e, patch) => {
     settings = saveSettings(DATA_DIR, { ...settings, ...patch })
+    // 外观变更广播到所有窗口（主窗也自听，保证 mini/设置双入口一致）
+    if (patch && typeof patch === 'object' && 'appearance' in patch) {
+      for (const w of BrowserWindow.getAllWindows()) {
+        if (!w.isDestroyed()) w.webContents.send('appearance:changed', settings.appearance)
+      }
+    }
     return settings
   })
 
@@ -1253,8 +1262,8 @@ function registerIpc() {
   })
   ipcMain.handle('bg:pick-image', async () => {
     const r = await dialog.showOpenDialog(win, {
-      title: '选择背景图片',
-      filters: [{ name: '图片', extensions: ['png', 'jpg', 'jpeg', 'webp', 'bmp'] }],
+      title: '选择背景图片（支持动图 GIF）',
+      filters: [{ name: '图片', extensions: ['png', 'jpg', 'jpeg', 'webp', 'bmp', 'gif', 'avif'] }],
       properties: ['openFile']
     })
     if (r.canceled || !r.filePaths[0]) return null
@@ -1272,6 +1281,13 @@ function registerIpc() {
   })
   ipcMain.on('background:sync', (_e, payload) => {
     if (miniWin && !miniWin.isDestroyed()) miniWin.webContents.send('background:changed', payload)
+  })
+
+  // ---- 0.4.0 外观主题：同步到 mini / 歌词窗（壳层变量；歌词窗自定义歌词色不受影响） ----
+  ipcMain.on('appearance:sync', (_e, payload) => {
+    for (const w of [miniWin, lyricWin]) {
+      if (w && !w.isDestroyed()) w.webContents.send('appearance:changed', payload)
+    }
   })
 
   // ---- M6 顺序4：引擎C WASAPI 独占 ----

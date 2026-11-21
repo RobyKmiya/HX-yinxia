@@ -253,7 +253,7 @@ onMounted(async () => {
 }
 .cv-head { display: flex; align-items: flex-start; justify-content: space-between; margin-bottom: 12px; }
 .cv-title { font-size: 18px; font-weight: 800; color: var(--primary-deep); }
-.cv-sub { font-size: 12px; color: #5b7bb0; margin-top: 3px; }
+.cv-sub { font-size: 12px; color: var(--text-muted); margin-top: 3px; }
 .cv-badge {
   font-size: 11px; font-weight: 700; color: #fff; background: var(--grad);
   padding: 3px 10px; border-radius: 999px;
@@ -269,16 +269,16 @@ onMounted(async () => {
   display: flex; align-items: center; gap: 6px; font-size: 13px; color: var(--ink);
   border: 1px solid var(--line); border-radius: 10px; padding: 7px 12px; cursor: pointer;
 }
-.cv-radio.on { border-color: var(--primary); background: #eef4ff; color: var(--primary-deep); font-weight: 600; }
+.cv-radio.on { border-color: var(--primary); background: var(--chip); color: var(--primary-deep); font-weight: 600; }
 .cv-radio input { accent-color: var(--primary); }
-.cv-hint { font-size: 11px; color: #7e93b8; margin-top: 8px; }
+.cv-hint { font-size: 11px; color: var(--text-faint); margin-top: 8px; }
 .cv-warn { font-size: 11px; color: #b4552d; margin-top: 6px; }
 .cv-row { display: flex; align-items: center; gap: 10px; margin-bottom: 9px; flex-wrap: wrap; }
-.cv-label { font-size: 12px; color: #5b7bb0; width: 52px; }
+.cv-label { font-size: 12px; color: var(--text-muted); width: 52px; }
 .cv-path { font-size: 12px; color: var(--ink); word-break: break-all; flex: 1; }
 .cv-select {
   font-size: 12px; padding: 5px 8px; border-radius: 8px; border: 1px solid var(--line);
-  background: #fbfdff; color: var(--ink); outline: none;
+  background: var(--row-hover); color: var(--ink); outline: none;
 }
 .cv-check { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--ink); margin-top: 8px; cursor: pointer; }
 .cv-check.inline { margin-top: 0; margin-left: 4px; }
@@ -286,34 +286,34 @@ onMounted(async () => {
 .cv-formats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
 .cv-fmt {
   display: flex; flex-direction: column; align-items: flex-start; gap: 2px;
-  border: 1px solid var(--line); background: #fbfdff; border-radius: 10px;
+  border: 1px solid var(--line); background: var(--row-hover); border-radius: 10px;
   padding: 8px 10px; cursor: pointer; text-align: left;
 }
-.cv-fmt.on { border-color: var(--primary); background: #eef4ff; box-shadow: 0 0 0 2px rgba(30,111,255,.12); }
+.cv-fmt.on { border-color: var(--primary); background: var(--chip); box-shadow: 0 0 0 2px rgba(30,111,255,.12); }
 .cv-fmt-name { font-size: 12.5px; font-weight: 700; color: var(--primary-deep); }
-.cv-fmt-tag { font-size: 10px; color: #7e93b8; }
+.cv-fmt-tag { font-size: 10px; color: var(--text-faint); }
 .cv-actions { display: flex; align-items: center; gap: 12px; margin: 14px 0 10px; }
-.cv-note { font-size: 12px; color: #5b7bb0; }
+.cv-note { font-size: 12px; color: var(--text-muted); }
 .cv-queue {
   background: var(--card); border: 1px solid var(--line); border-radius: 14px;
   padding: 14px 16px; box-shadow: var(--shadow);
 }
-.cv-empty { font-size: 12px; color: #7e93b8; padding: 8px 0; }
+.cv-empty { font-size: 12px; color: var(--text-faint); padding: 8px 0; }
 .cv-job { display: flex; align-items: center; gap: 10px; padding: 7px 0; border-top: 1px dashed var(--line); }
 .cv-job:first-of-type { border-top: none; }
 .cv-job-main { width: 34%; min-width: 160px; }
 .cv-job-title { font-size: 12.5px; color: var(--ink); font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.cv-job-sub { font-size: 11px; color: #7e93b8; margin-top: 2px; }
-.cv-job-bar { flex: 1; height: 8px; background: #eaf2ff; border-radius: 99px; overflow: hidden; }
+.cv-job-sub { font-size: 11px; color: var(--text-faint); margin-top: 2px; }
+.cv-job-bar { flex: 1; height: 8px; background: var(--row-hover); border-radius: 99px; overflow: hidden; }
 .cv-job-fill { height: 100%; background: var(--grad); transition: width .25s ease; }
 .cv-job-fill.f-done { background: #2fbf71; }
 .cv-job-fill.f-error { background: #e2604a; }
 .cv-job-fill.f-canceled { background: #b9c6da; }
-.cv-job-pct { font-size: 11px; color: #5b7bb0; width: 38px; text-align: right; }
-.cv-job-x { border: none; background: transparent; color: #9aabc7; cursor: pointer; font-size: 13px; }
+.cv-job-pct { font-size: 11px; color: var(--text-muted); width: 38px; text-align: right; }
+.cv-job-x { border: none; background: transparent; color: var(--text-faintest); cursor: pointer; font-size: 13px; }
 .st-done { color: #2fbf71; }
 .st-error { color: #e2604a; }
-.st-canceled { color: #9aabc7; }
+.st-canceled { color: var(--text-faintest); }
 .cv-ok { color: #2fbf71; }
 .cv-bad { color: #b4552d; }
 </style>

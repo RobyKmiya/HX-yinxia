@@ -1,6 +1,7 @@
 <script setup lang="ts">
 // 桌面歌词窗：透明置顶，接收 sync/track/style 渲染；锁定=鼠标穿透
 import { computed, onMounted, ref } from 'vue'
+import { applyAppearance } from './theme'
 
 interface LyricLine { t: number; d?: number; text: string; words?: { t: number; d: number; w: string }[] }
 
@@ -93,6 +94,9 @@ onMounted(() => {
   window.yinxia.onLyricStyle((s) => {
     style.value = { ...style.value, ...s }
   })
+  window.yinxia.onAppearanceChanged((a) => {
+    applyAppearance(a)
+  })
   window.yinxia.onLyricTrack(async (p) => {
     track.value = p
     timeMs.value = 0
@@ -108,6 +112,7 @@ onMounted(() => {
   })
   window.yinxia.getSettings().then((s) => {
     if (s.lyricStyle) style.value = { ...style.value, ...s.lyricStyle }
+    if (s.appearance) applyAppearance(s.appearance)
   })
 })
 </script>

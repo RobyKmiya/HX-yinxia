@@ -313,7 +313,7 @@ async function load(t: any) {
     container: host.value!,
     height: 150,
     waveColor: '#9dc4ff',
-    progressColor: '#1e6fff',
+    progressColor: 'var(--primary)',
     cursorColor: '#0f3d91',
     cursorWidth: 2,
     barWidth: 2,
@@ -813,33 +813,33 @@ const candidates = computed(() => {
 .clip-view { padding: 14px 16px 18px; background: rgba(242,247,255,.95); border-radius: 16px; box-shadow: var(--shadow); }
 .cl-head { display: flex; justify-content: space-between; align-items: flex-start; margin-bottom: 12px; }
 .cl-title { font-size: 18px; font-weight: 800; color: var(--primary-deep); }
-.cl-sub { font-size: 12px; color: #5b7bb0; margin-top: 3px; }
+.cl-sub { font-size: 12px; color: var(--text-muted); margin-top: 3px; }
 .cl-badge { font-size: 11px; font-weight: 700; color: #fff; background: var(--grad); padding: 3px 10px; border-radius: 999px; }
 .cl-card { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 14px 16px 12px; box-shadow: var(--shadow); }
 .cl-card-title { font-size: 13px; font-weight: 700; color: var(--primary-deep); margin-bottom: 10px; }
 .cl-pick { display: flex; align-items: center; gap: 10px; margin-bottom: 12px; flex-wrap: wrap; }
-.cl-label { font-size: 12px; color: #5b7bb0; }
+.cl-label { font-size: 12px; color: var(--text-muted); }
 .cl-select { font-size: 12px; padding: 5px 8px; border-radius: 8px; border: 1px solid var(--line); background: #fbfdff; color: var(--ink); max-width: 300px; }
 .cl-select.sm { max-width: 120px; }
-.cl-meta { font-size: 11px; color: #7e93b8; }
+.cl-meta { font-size: 11px; color: var(--text-faint); }
 .cl-spacer { flex: 1; }
-.cl-wave-wrap { position: relative; background: #f7fbff; border: 1px solid var(--line); border-radius: 10px; padding: 6px; min-height: 162px; }
+.cl-wave-wrap { position: relative; background: var(--bg); border: 1px solid var(--line); border-radius: 10px; padding: 6px; min-height: 162px; }
 .cl-wave { min-height: 150px; }
 /* wavesurfer v8 把波形和选区画在 shadow DOM 里，外部选择器进不去，只能用 ::part 上样式 */
-.cl-wave::part(region) { box-shadow: inset 2px 0 0 #1e6fff, inset -2px 0 0 #1e6fff; }
+.cl-wave::part(region) { box-shadow: inset 2px 0 0 var(--primary), inset -2px 0 0 var(--primary); }
 .cl-wave::part(region-handle) { width: 9px; background: rgba(30, 111, 255, 0.55); border-radius: 2px; }
 .cl-overlay { position: absolute; inset: 6px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; background: rgba(247,251,255,.88); border-radius: 8px; }
 .cl-spinner { width: 26px; height: 26px; border: 3px solid #d6e6ff; border-top-color: var(--primary); border-radius: 50%; animation: spin .9s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
 .cl-ov-text { font-size: 12px; color: var(--primary-deep); display: flex; flex-direction: column; align-items: center; gap: 4px; text-align: center; padding: 0 20px; }
 .cl-ov-text.err { color: #b4552d; }
-.cl-ov-hint { font-size: 11px; color: #7e93b8; }
-.cl-stats { display: flex; gap: 18px; font-size: 11.5px; color: #5b7bb0; padding: 9px 2px 2px; flex-wrap: wrap; }
+.cl-ov-hint { font-size: 11px; color: var(--text-faint); }
+.cl-stats { display: flex; gap: 18px; font-size: 11.5px; color: var(--text-muted); padding: 9px 2px 2px; flex-wrap: wrap; }
 .cl-stats b { color: var(--primary-deep); }
-.cl-stats .dim { color: #9aabc7; }
+.cl-stats .dim { color: var(--text-faintest); }
 .cl-tl { margin-top: 14px; }
 .cl-tl-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 10px; }
-.cl-tl-sum { font-size: 11.5px; color: #7e93b8; }
+.cl-tl-sum { font-size: 11.5px; color: var(--text-faint); }
 .cl-proj { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 8px 0 10px; border-top: 1px dashed var(--line); margin-bottom: 6px; }
 .cl-proj-name { font-size: 12px; padding: 5px 9px; border-radius: 8px; border: 1px solid var(--line); background: #fbfdff; color: var(--ink); width: 200px; }
 .cl-dirty { font-size: 11.5px; color: #c47a1a; font-weight: 600; }
@@ -848,19 +848,19 @@ const candidates = computed(() => {
 .cl-seg { display: flex; align-items: center; gap: 8px; background: #f2f7ff; border: 1px solid var(--line); border-radius: 9px; padding: 5px 9px; font-size: 11.5px; color: var(--ink); }
 .cl-seg-idx { width: 17px; height: 17px; border-radius: 50%; background: var(--grad); color: #fff; font-size: 10px; display: flex; align-items: center; justify-content: center; font-weight: 700; }
 .cl-seg-name { max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.cl-seg-time { color: #7e93b8; }
+.cl-seg-time { color: var(--text-faint); }
 .cl-seg-dur { color: var(--primary-deep); font-weight: 600; }
-.cl-seg-x { color: #9aabc7; cursor: pointer; }
+.cl-seg-x { color: var(--text-faintest); cursor: pointer; }
 .cl-seg-x:hover { color: #e2604a; }
-.cl-empty { font-size: 12px; color: #9aabc7; padding: 4px 0; }
+.cl-empty { font-size: 12px; color: var(--text-faintest); padding: 4px 0; }
 .cl-ops { display: grid; grid-template-columns: 1fr 1.5fr; gap: 14px; margin-top: 14px; }
 .cl-op-row { display: flex; align-items: center; gap: 8px; margin-bottom: 9px; flex-wrap: wrap; }
 .cl-num { width: 56px; font-size: 12px; padding: 4px 6px; border-radius: 7px; border: 1px solid var(--line); background: #fbfdff; color: var(--ink); }
 .cl-check { display: flex; align-items: center; gap: 5px; font-size: 12px; color: var(--ink); cursor: pointer; }
 .cl-check input { accent-color: var(--primary); }
-.cl-hint { font-size: 11px; color: #7e93b8; line-height: 1.45; }
-.cl-hint.dim { color: #9aabc7; }
-.cl-bar { height: 6px; background: #eaf2ff; border-radius: 99px; overflow: hidden; margin-top: 4px; }
+.cl-hint { font-size: 11px; color: var(--text-faint); line-height: 1.45; }
+.cl-hint.dim { color: var(--text-faintest); }
+.cl-bar { height: 6px; background: var(--row-hover); border-radius: 99px; overflow: hidden; margin-top: 4px; }
 .cl-bar-fill { height: 100%; background: var(--grad); transition: width .2s ease; }
 .cl-ok { font-size: 12px; color: #2fbf71; margin-top: 6px; }
 .cl-note { font-size: 12px; color: #b4552d; margin-top: 10px; }

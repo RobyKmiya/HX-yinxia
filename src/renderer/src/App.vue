@@ -5,6 +5,7 @@ import { usePlayerStore, MODE_LABELS } from './stores/player'
 import ConvertPanel from './ConvertPanel.vue'
 import ClipPanel from './ClipPanel.vue'
 import type { TrackRow } from './types'
+import { THEMES, GRADIENTS, LIVE_BGS, DEFAULT_APPEARANCE, applyAppearance } from './theme'
 
 const store = useLibraryStore()
 const player = usePlayerStore()
@@ -67,16 +68,8 @@ function toggleLyricLock() {
   void window.yinxia.lyricWindowLock(!lyricWinState.value.locked)
 }
 
-// ---- M4 背景 / 设置视图 / Mini ----
-const GRADIENTS: Record<string, string> = {
-  g1: 'linear-gradient(135deg,#1E6FFF 0%,#7FC4FF 100%)',
-  g2: 'linear-gradient(135deg,#0F3D91 0%,#1E6FFF 100%)',
-  g3: 'linear-gradient(135deg,#1E6FFF 0%,#00B4FF 100%)',
-  g4: 'linear-gradient(135deg,#7FC4FF 0%,#F2F7FF 100%)',
-  g5: 'linear-gradient(135deg,#00B4FF 0%,#7FC4FF 100%)',
-  g6: 'linear-gradient(135deg,#10214A 0%,#0F3D91 100%)'
-}
-const bg = ref({ mode: 'gradient', gradientId: 'g1', imagePath: '', blur: 0, dim: 0, opacity: 100 })
+// ---- M4 背景 / 0.4.0 外观主题 / Mini ----
+const bg = ref({ mode: 'gradient', gradientId: 'g1', imagePath: '', liveId: 'aurora', blur: 0, dim: 0, opacity: 100 })
 const miniState = ref({ open: false, folded: false })
 const styleDraft = ref({
   fontFamily: '微软雅黑', fontSize: 34, bold: true,
@@ -89,8 +82,40 @@ const mainBgCss = computed(() => {
   if (bg.value.mode === 'image' && bg.value.imagePath) {
     return `url('file:///${encodeURI(bg.value.imagePath.replace(/\\/g, '/')).replace(/#/g, '%23')}') center/cover`
   }
+  // live 流动渐变由 .bg-live 的伪元素渲染，本体透明
+  if (bg.value.mode === 'live') return 'transparent'
   return GRADIENTS[bg.value.gradientId] || GRADIENTS.g1
 })
+// ---- 0.4.0 外观（主题色/玻璃/动效/亚克力） ----
+const appearance = ref({ ...DEFAULT_APPEARANCE })
+const themeOrder = Object.keys(THEMES)
+async function appearanceSet(patch: Record<string, any>, origin?: { x: number; y: number }) {
+  appearance.value = { ...appearance.value, ...patch }
+  applyAppearance({ ...appearance.value }, origin)
+  window.yinxia.appearanceSync({ ...appearance.value })
+  const s = await window.yinxia.saveSettings({ appearance: { ...appearance.value } })
+  ;(window as any).__yinxiaSettings = s
+}
+function themeClick(id: string, ev: MouseEvent) {
+  const el = ev.currentTarget as HTMLElement
+  const r = el.getBoundingClientRect()
+  void appearanceSet(
+    { themeId: id },
+    { x: r.left + r.width / 2, y: r.top + r.height / 2 }
+  ).then(() => {
+    // 背景为渐变模式时自动跟随主题签名渐变（图片/live 模式不打扰）
+    if (bg.value.mode === 'gradient' && bg.value.gradientId !== THEMES[id]?.signature) {
+      setBg({ gradientId: THEMES[id]?.signature || bg.value.gradientId })
+    }
+  })
+}
+// 系统偏好降档：用户显式选择优先
+try {
+  window.matchMedia('(prefers-reduced-motion: reduce)').addEventListener('change', () => {
+    applyAppearance({ ...appearance.value })
+  })
+} catch { /* 旧内核无 addEventListener */ }
+
 function pickBgImage() {
   void window.yinxia.bgPickImage().then((b) => {
     if (b) bg.value = { ...bg.value, ...b }
@@ -443,7 +468,16 @@ onMounted(() => {
     ;(window as any).__yinxiaSettings = s
     if (s.eq) eq.value = { ...s.eq }
     if (s.replayGain) rg.value = { ...s.replayGain }
+    if (s.appearance) {
+      appearance.value = { ...DEFAULT_APPEARANCE, ...s.appearance }
+      applyAppearance({ ...appearance.value })
+    }
     player.applyAudioSettings()
+  })
+  // 外观广播（mini/设置双入口）：主窗也跟随应用
+  window.yinxia.onAppearanceChanged((a) => {
+    appearance.value = { ...DEFAULT_APPEARANCE, ...(a || {}) }
+    applyAppearance({ ...appearance.value })
   })
   void syncSettingsToStores()
   window.yinxia.onRgProgress((p) => {
@@ -481,7 +515,7 @@ watch(activeLyricIdx, (i) => {
 
 <template>
   <div class="app-root">
-    <div class="bg-layer" :style="{ background: mainBgCss }" />
+    <div class="bg-layer" :class="{ 'bg-live': bg.mode === 'live' }" :data-live="bg.mode === 'live' ? (bg.liveId || 'aurora') : undefined" :style="{ background: mainBgCss }" />
     <div class="bg-dim" :style="{ opacity: (bg.dim || 0) / 100, backdropFilter: 'blur(' + (bg.blur || 0) + 'px)' }" />
   <div class="app">
     <aside class="sidebar">
@@ -592,8 +626,43 @@ watch(activeLyricIdx, (i) => {
               </div>
             </div>
             <div class="set-block">
+              <div class="set-title">主题外观（0.4.0）</div>
+              <div class="theme-grid">
+                <div
+                  v-for="id in themeOrder"
+                  :key="id"
+                  class="theme-card"
+                  :class="{ on: appearance.themeId === id }"
+                  @click="themeClick(id, $event)"
+                >
+                  <div class="theme-swatch" :style="{ background: THEMES[id]?.vars.grad }" />
+                  <div class="theme-name">{{ THEMES[id]?.name }}{{ THEMES[id]?.dark ? '·暗' : '' }}</div>
+                </div>
+              </div>
+              <div class="slider-row">
+                <label class="eq-toggle"><input type="checkbox" :checked="appearance.glass" @change="appearanceSet({ glass: ($event.target as HTMLInputElement).checked })" /> 半透明玻璃层</label>
+                <span>动效</span>
+                <select class="sel thin" :value="appearance.motion" @change="appearanceSet({ motion: ($event.target as HTMLSelectElement).value as any })">
+                  <option value="full">完整（呼吸/均衡器/流动背景）</option>
+                  <option value="reduced">简约（仅色彩过渡）</option>
+                  <option value="off">关闭</option>
+                </select>
+                <label class="eq-toggle" title="Win11 亚克力：桌面透过窗口，重启生效"><input type="checkbox" :checked="appearance.acrylic" @change="appearanceSet({ acrylic: ($event.target as HTMLInputElement).checked })" /> 窗口亚克力（实验·重启生效）</label>
+              </div>
+              <div class="hint">主题影响界面色板与图标配色；壁纸（下方渐变/图片/流动背景）独立选择。切换主题时渐变壁纸会自动跟随主题签名色。</div>
+            </div>
+            <div class="set-block">
               <div class="set-title">背景</div>
               <div class="grad-row">
+                <div
+                  v-for="(l, id) in LIVE_BGS"
+                  :key="id"
+                  class="live-swatch"
+                  :class="{ on: bg.mode === 'live' && bg.liveId === id }"
+                  :style="{ background: l.swatch }"
+                  :title="'流动渐变 · ' + l.name"
+                  @click="setBg({ mode: 'live', liveId: id })"
+                />
                 <div
                   v-for="(css, id) in GRADIENTS"
                   :key="id"
@@ -602,8 +671,10 @@ watch(activeLyricIdx, (i) => {
                   :style="{ background: css }"
                   @click="setBg({ mode: 'gradient', gradientId: id })"
                 />
-                <button class="btn ghost thin" @click="pickBgImage()">自定义图片…</button>
+                <button class="btn ghost thin" @click="pickBgImage()">自定义图片/动图…</button>
+                <button class="btn ghost thin" @click="setBg({ mode: 'gradient', gradientId: 'g1' })">静态背景</button>
               </div>
+              <div v-if="bg.mode === 'live'" class="hint">流动渐变运行中：{{ LIVE_BGS[bg.liveId]?.name }}（缓慢漂移动画，动效设为关闭时可静止）</div>
               <div v-if="bg.mode === 'image' && bg.imagePath" class="hint">当前图片：{{ bg.imagePath }}</div>
               <div class="slider-row">
                 <span>模糊 {{ bg.blur }}px</span>
@@ -928,7 +999,7 @@ watch(activeLyricIdx, (i) => {
         <button class="btn ghost thin" @click="store.clearSelection()">取消选择</button>
       </div>
 
-      <footer class="playerbar">
+      <footer class="playerbar" :class="{ playing: player.playing }">
         <div class="pb-cover">♪</div>
         <div class="pb-meta">
           <div class="pb-title">{{ player.current ? player.current.title : '选择歌曲开始播放' }}</div>
