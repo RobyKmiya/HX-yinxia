@@ -1,6 +1,6 @@
 // 音匣 · 曲库扫描器（M0）——不含 electron，可被 CLI 冒烟直接调用
 import { readdirSync, statSync, mkdirSync, writeFileSync } from 'node:fs'
-import { join, basename, extname, normalize } from 'node:path'
+import { join, basename, extname, normalize, resolve } from 'node:path'
 import { createHash } from 'node:crypto'
 import { parseFile } from 'music-metadata'
 import { nowIso } from './db.mjs'
@@ -47,7 +47,9 @@ export function collectAudioFiles(folders) {
       else if (AUDIO_EXT.has(extname(e.name).toLowerCase())) out.push(full)
     }
   }
-  for (const f of folders) walk(f)
+  // resolve（而非 normalize）：normalize 不解析盘符相对路径（'E:Music' 会指向 E 盘
+  // 当前目录并产出断路径曲目——实测踩过），resolve 统一折叠成绝对路径
+  for (const f of folders) walk(resolve(f))
   return out
 }
 

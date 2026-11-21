@@ -612,18 +612,41 @@ function registerIpc() {
   })
 
   ipcMain.handle('lib:add-folder', async (_e, folder) => {
-    if (!folder) return { error: 'no-folder' }
+    bootLog(`add-folder: 请求 ${String(folder)}`)
+    if (!folder) {
+      bootLog('add-folder: 空路径拒绝')
+      return { error: 'no-folder' }
+    }
     const norm = normalize(folder)
-    if (!existsSync(norm)) return { error: 'not-exists', folder: norm }
+    if (!existsSync(norm)) {
+      bootLog(`add-folder: 目录不存在 ${norm}`)
+      return { error: 'not-exists', folder: norm }
+    }
     if (!settings.folders.some((f) => f.toLowerCase() === norm.toLowerCase())) {
       settings.folders.push(norm)
       db.prepare('INSERT OR IGNORE INTO folders(path, watch, added_at) VALUES(?,1,?)')
         .run(norm, new Date().toISOString())
     }
-    return scanAllFolders()
+    try {
+      const report = await scanAllFolders()
+      bootLog(`add-folder: 扫描完成 scanned=${report?.scanned} added=${report?.added} failed=${report?.failed}`)
+      return report
+    } catch (err) {
+      bootLog(`add-folder: 扫描异常 ${String((err as Error)?.message || err)}`)
+      return { error: 'scan-failed', message: String((err as Error)?.message || err) }
+    }
   })
 
-  ipcMain.handle('lib:rescan', () => scanAllFolders())
+  ipcMain.handle('lib:rescan', async () => {
+    try {
+      const report = await scanAllFolders()
+      bootLog(`rescan: 完成 scanned=${report?.scanned} added=${report?.added} failed=${report?.failed}`)
+      return report
+    } catch (err) {
+      bootLog(`rescan: 异常 ${String((err as Error)?.message || err)}`)
+      return { error: 'scan-failed', message: String((err as Error)?.message || err) }
+    }
+  })
   ipcMain.handle('media:duration', (_e, path) => probeDuration(ffmpegPath(), path))
   ipcMain.handle('lib:list', (_e, q) => queryTracks(db, q))
   ipcMain.handle('lib:sorts', () => SORT_KEYS)

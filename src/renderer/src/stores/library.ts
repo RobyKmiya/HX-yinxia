@@ -113,12 +113,28 @@ export const useLibraryStore = defineStore('library', {
       if (!folder) return
       this.message = ''
       this.scanning = { total: 0, done: 0, file: '' }
-      await window.yinxia.addFolder(folder)
+      // 0.4.2：失败要露出来（旧版 handler reject 会卡死空进度条、{error} 返回被无视）
+      try {
+        const r = await window.yinxia.addFolder(folder)
+        if (r && r.error) {
+          this.message = r.error === 'not-exists' ? `导入失败：目录不存在（${r.folder || folder}）` : `导入失败：${r.error}${r.message ? ' — ' + r.message : ''}`
+        }
+      } catch (e) {
+        this.message = `导入失败：${String((e as Error)?.message || e).slice(0, 120)}`
+      } finally {
+        this.scanning = false
+      }
     },
     async rescan() {
       this.message = ''
       this.scanning = { total: 0, done: 0, file: '' }
-      await window.yinxia.rescan()
+      try {
+        await window.yinxia.rescan()
+      } catch (e) {
+        this.message = `重扫失败：${String((e as Error)?.message || e).slice(0, 120)}`
+      } finally {
+        this.scanning = false
+      }
     },
     setSort(k: string) {
       this.sort = k
