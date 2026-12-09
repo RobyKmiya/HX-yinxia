@@ -47,6 +47,33 @@ import { loadSettings, saveSettings } from './core/settings.mjs'
 import { scanFolders } from './core/scanner.mjs'
 import { queryTracks, SORT_KEYS } from './core/query.mjs'
 import { startWatcher, stopWatcher } from './core/watcher.mjs'
+import { classifyRoots } from './core/paths.mjs'
+
+// 只把「真实可用」的目录交给扫描/监听，失效目录标记后跳过，绝不交给 fs/chokidar 去 lstat。
+function liveFolders(): string[] {
+  const list = Array.isArray((settings as any)?.folders) ? (settings as any).folders : []
+  const { valid, invalid } = classifyRoots(list)
+  if (invalid.length) {
+    ;(settings as any).invalidFolders = invalid.map((i) => ({ ...i, at: new Date().toISOString() }))
+    try {
+      appendFileSync(
+        BOOT_LOG,
+        new Date().toISOString() +
+          ' roots: 跳过 ' +
+          invalid.length +
+          ' 个失效目录 — ' +
+          invalid.map((i) => i.path + '(' + i.reason + ')').join(', ') +
+          '\n'
+      )
+    } catch {
+      /* ignore */
+    }
+  } else if ((settings as any).invalidFolders) {
+    delete (settings as any).invalidFolders
+  }
+  return valid
+}
+
 import { startDecodePump, needsEngineB, buildDecodeArgs, probeDuration } from './core/media.mjs'
 import { recordPlayStart, recordPlayEnd, setRating, setFavorite, getTrack } from './core/stats.mjs'
 import { listViews, saveView, deleteView } from './core/views.mjs'
@@ -306,7 +333,7 @@ async function scanAllFolders() {
   scanning = true
   try {
     // 自愈：过滤不存在/畸形的历史条目，并同步 folders 表
-    const valid = settings.folders.filter((f) => typeof f === 'string' && existsSync(f))
+    const valid = liveFolders()
     if (valid.length !== settings.folders.length) {
       const dropped = settings.folders.length - valid.length
       settings.folders = valid.map((f) => normalize(f))
@@ -322,7 +349,7 @@ async function scanAllFolders() {
     saveSettings(DATA_DIR, settings)
     // D3：扫描后歌词自动配对
     const lyr = autoPairLyrics(db, settings)
-    startWatcher(db, settings.folders, COVERS_DIR, (ev) => send('library:event', ev))
+    startWatcher(db, liveFolders(), COVERS_DIR, (ev) => send('library:event', ev))
     send('scan:done', report)
     send('lyric:paired', lyr)
     return report
@@ -685,7 +712,7 @@ function registerIpc() {
     const r = removeFolderRoot(db, DATA_DIR, settings, String(root || ''), opts || {})
     saveSettings(DATA_DIR, settings)
     try {
-      startWatcher(db, settings.folders, COVERS_DIR, (ev) => send('library:event', ev))
+      startWatcher(db, liveFolders(), COVERS_DIR, (ev) => send('library:event', ev))
     } catch {
       /* 监视器重启失败不影响移除结果 */
     }
@@ -1529,7 +1556,7 @@ if (!gotLock) {
     if (settings.scanOnStart && settings.folders.length) {
       void scanAllFolders()
     } else if (settings.folders.length) {
-      startWatcher(db, settings.folders, COVERS_DIR, (ev) => send('library:event', ev))
+      startWatcher(db, liveFolders(), COVERS_DIR, (ev) => send('library:event', ev))
     }
     app.on('activate', () => {
       if (BrowserWindow.getAllWindows().length === 0) createWindow()
