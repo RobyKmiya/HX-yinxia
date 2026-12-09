@@ -24,9 +24,15 @@ process.on('unhandledRejection', (reason) => {
   }
 })
 
-const DATA_DIR = app.isPackaged
-  ? join(app.getPath('exe'), '..', 'data')
-  : join(app.getAppPath(), 'data')
+// 数据目录（0.6.0）：打包态放 %APPDATA%\音匣\data，首次启动从安装目录旁的 data 迁移一次，
+// 覆盖安装不再影响曲库；迁移失败则回退旧目录，保证应用仍能启动。
+const DATA_INFO = resolveDataDir({
+  packaged: app.isPackaged,
+  exeDir: app.isPackaged ? join(app.getPath('exe'), '..') : app.getAppPath(),
+  appPath: app.getAppPath(),
+  userDataDir: app.getPath('userData')
+})
+const DATA_DIR = DATA_INFO.dir
 const COVERS_DIR = join(DATA_DIR, 'covers')
 const PEAKS_DIR = join(DATA_DIR, 'peaks') // 波形峰值缓存（DSD 一首首次要 2~11 秒，必须缓存）
 const peaksMem = new Map<string, any>()
@@ -48,6 +54,7 @@ import { scanFolders } from './core/scanner.mjs'
 import { queryTracks, SORT_KEYS } from './core/query.mjs'
 import { startWatcher, stopWatcher } from './core/watcher.mjs'
 import { classifyRoots } from './core/paths.mjs'
+import { resolveDataDir } from './core/datadir.mjs'
 
 // 只把「真实可用」的目录交给扫描/监听，失效目录标记后跳过，绝不交给 fs/chokidar 去 lstat。
 function liveFolders(): string[] {
@@ -1538,7 +1545,9 @@ if (!gotLock) {
     }
   })
 
-  app.whenReady().then(() => {
+  bootLog('datadir: ' + DATA_DIR + ' (' + DATA_INFO.reason + ')')
+if (DATA_INFO.migrated) bootLog('datadir: 已从安装目录迁移到 %APPDATA%，旧库原样保留')
+app.whenReady().then(() => {
     bootLog('whenReady: Electron 就绪，初始化数据库')
     // 用户数据每日自动备份（backup/ 目录，滚动保留 7 份）
     try {
