@@ -40,9 +40,28 @@ jobs:
           $lines | Set-Content -Encoding utf8 release/SHA256SUMS.txt
           Get-Content release/SHA256SUMS.txt
 
+      - name: Split installer into 40MiB parts
+        shell: pwsh
+        run: |
+          $exe = Get-ChildItem release/*.exe | Select-Object -First 1
+          $out = 'release/parts'
+          New-Item -ItemType Directory -Path $out -Force | Out-Null
+          $fs = [IO.File]::OpenRead($exe.FullName)
+          $buf = New-Object byte[] 41943040
+          $i = 0
+          while (($n = $fs.Read($buf, 0, $buf.Length)) -gt 0) {
+            $slice = New-Object byte[] $n
+            [Array]::Copy($buf, $slice, $n)
+            $p = Join-Path $out ('{0}.part{1:D2}' -f $exe.Name, $i)
+            [IO.File]::WriteAllBytes($p, $slice)
+            $i++
+          }
+          $fs.Close()
+          Get-ChildItem $out | Select-Object Name, Length | Format-Table -AutoSize
+
       - name: List artifacts
         shell: pwsh
-        run: Get-ChildItem release | Select-Object Name, Length | Format-Table -AutoSize
+        run: Get-ChildItem release -Recurse -File | Select-Object Name, Length | Format-Table -AutoSize
 
       - uses: actions/upload-artifact@v4
         with:
@@ -50,6 +69,7 @@ jobs:
           path: |
             release/*.exe
             release/SHA256SUMS.txt
+            release/parts/*
           if-no-files-found: error
 
       - name: Publish release
@@ -59,4 +79,5 @@ jobs:
           files: |
             release/*.exe
             release/SHA256SUMS.txt
+            release/parts/*
           generate_release_notes: true
