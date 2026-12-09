@@ -8,6 +8,23 @@ import { createHash } from 'node:crypto'
 // 以 RESULT_CODE_KILLED_BAD_MESSAGE(3) 退出，实测 --no-sandbox 可用（2026-11-20）。
 app.commandLine.appendSwitch('no-sandbox')
 
+// 主进程内底：未捕获异常只记日志，不弹档、不退出。
+// 赠因：外接竘扮线时 chokidar/stat 会抛r UNKNOWN(lstat)，Electron 默认弹政错框并卡住界面。
+process.on('uncaughtException', (err) => {
+  try {
+    appendFileSync(BOOT_LOG, `${new Date().toISOString()} uncaughtException: ${err?.stack || err}\n)
+  } catch {
+    /* ignore */
+  }
+})
+process.on('unhandledRejection', (reason) => {
+  try {
+    appendFileSync(BOOT_LOG, `${new Date().toISOString()} unhandledRejection: ${reason?.stack || reason}\n)
+  } catch {
+    /* ignore */
+  }
+})
+
 // 数据目录便携式：开发态=工程 data/；打包态=exe 旁 data/（asar 内不可写）
 const DATA_DIR = app.isPackaged
   ? join(app.getPath('exe'), '..', 'data')

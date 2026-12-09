@@ -1,7 +1,7 @@
 {
   "name": "yinxia",
   "productName": "音匣",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "description": "音匣 YinXia —— 本地音乐管理播放器（蓝白主题）",
   "main": "out/main/index.js",
   "author": "ZCode",
