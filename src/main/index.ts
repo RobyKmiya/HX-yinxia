@@ -56,6 +56,11 @@ function liveFolders(): string[] {
   if (invalid.length) {
     ;(settings as any).invalidFolders = invalid.map((i) => ({ ...i, at: new Date().toISOString() }))
     try {
+      saveSettings(DATA_DIR, settings)
+    } catch {
+      /* 落盘失败不影响启动 */
+    }
+    try {
       appendFileSync(
         BOOT_LOG,
         new Date().toISOString() +
