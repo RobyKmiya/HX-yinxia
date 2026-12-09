@@ -621,3 +621,89 @@ html[data-motion='off'] .bg-layer { transition: none !important; }
 }
 ::view-transition-old(root) { z-index: 1; }
 ::view-transition-new(root) { z-index: 2; }
+
+/* ============================================================================
+ * 0.5.0 酷狗式布局补充
+ * 左栏「本地文件夹」树 / 顶栏视图与封面缩放 / 封面墙 / 播放条真封面 / 右键菜单配色
+ * 说明：颜色全部走既有语义变量，主题切换不会掉色；动效只用 motion-pack 的类。
+ * ==========================================================================*/
+:root { --cover-size: 46px; }
+
+/* ---------- 左栏：本地文件夹 ---------- */
+.fx-block {
+  margin: 10px 8px 6px;
+  padding: 10px 8px 8px;
+  border-radius: 14px;
+  background: var(--surface-glass);
+  border: 1px solid var(--line-soft);
+}
+.fx-head { display: flex; align-items: center; justify-content: space-between; padding: 0 4px 6px; }
+.fx-title { font-size: 11px; font-weight: 700; letter-spacing: .04em; color: var(--text-sub); }
+.fx-add {
+  width: 22px; height: 22px; border-radius: 8px; border: 1px solid var(--line);
+  background: var(--card); color: var(--primary-deep); cursor: pointer; line-height: 1;
+}
+.fx-add:hover { border-color: var(--primary); color: var(--primary); }
+.fx-empty { font-size: 11px; color: var(--text-faintest); padding: 4px 6px 2px; line-height: 1.5; }
+.fx-item {
+  display: flex; align-items: center; gap: 8px;
+  padding: 7px 8px; border-radius: 9px; cursor: pointer;
+  font-size: 12px; color: var(--ink);
+  transition: background-color .16s ease, color .16s ease;
+}
+.fx-item:hover { background: var(--row-hover); }
+.fx-item.on { background: var(--chip); box-shadow: inset 3px 0 0 var(--primary); font-weight: 600; }
+.fx-item.dead { opacity: .5; }
+.fx-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--primary-light); flex-shrink: 0; }
+.fx-item.on .fx-dot { background: var(--primary); }
+.fx-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fx-count { font-size: 10px; color: var(--text-faint); background: var(--card); border-radius: 8px; padding: 1px 6px; }
+
+/* ---------- 顶栏：视图切换 / 封面缩放 ---------- */
+.seg-group { display: flex; background: var(--card); border: 1px solid var(--line); border-radius: 18px; padding: 2px; }
+.seg {
+  border: 0; background: transparent; cursor: pointer;
+  font-size: 12px; padding: 5px 12px; border-radius: 16px; color: var(--text-muted);
+  transition: background-color .16s ease, color .16s ease;
+}
+.seg.on { background: var(--grad); color: var(--on-primary); font-weight: 600; }
+.coverzoom {
+  display: flex; align-items: center; gap: 6px;
+  font-size: 12px; color: var(--text-muted);
+  background: var(--card); border: 1px solid var(--line);
+  border-radius: 18px; padding: 4px 12px;
+}
+.coverzoom input[type='range'] { width: 96px; accent-color: var(--primary); }
+
+/* ---------- 封面墙 ---------- */
+.cover-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(calc(var(--cover-size) * 2.6), 1fr));
+  gap: 16px 14px;
+  padding: 4px 2px 24px;
+}
+.grid-card { cursor: default; border-radius: 14px; padding: 6px; }
+.grid-card:hover { background: var(--surface-glass); }
+.grid-cover {
+  position: relative; aspect-ratio: 1 / 1; width: 100%;
+  border-radius: 12px; overflow: hidden;
+  background: var(--grad); box-shadow: var(--shadow);
+  display: flex; align-items: center; justify-content: center;
+}
+.grid-cover img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.grid-card:hover .grid-cover { transform: translateY(-2px); transition: transform .18s ease; }
+.grid-card.playing .grid-cover { box-shadow: 0 0 0 2px var(--primary), var(--shadow-lg); }
+.grid-card.missing { opacity: .45; }
+.grid-title {
+  margin-top: 8px; font-size: calc(var(--cover-size) * 0.28);
+  font-weight: 600; color: var(--primary-deep);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.grid-artist { font-size: 11px; color: var(--text-faint); margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* ---------- 播放条：真封面 ---------- */
+.pb-cover img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; border-radius: 12px; }
+.pb-cover { overflow: hidden; }
+
+/* ---------- 右键菜单 / 封面选择器沿用变量 ---------- */
+.ctx-menu, .cover-dialog { color: var(--ink); }

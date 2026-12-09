@@ -94,7 +94,7 @@ CREATE TABLE IF NOT EXISTS jobs (
  * 之后的任何表/列变更都必须新增一条 MIGRATION，不要直接改 SCHEMA，
  * 否则老用户的曲库会与代码脱节。
  */
-export const SCHEMA_VERSION = 2
+export const SCHEMA_VERSION = 3
 
 /**
  * 增量迁移表：{ to: 目标版本, up(db) { ... } }
@@ -120,6 +120,23 @@ export const MIGRATIONS = [
         );
         CREATE INDEX IF NOT EXISTS idx_clip_projects_updated ON clip_projects(updated_at DESC);
       `)
+  },
+  // v3：封面来源追踪（0.5.0 自动补封面 / 人工改封面）
+  // cover_source：itunes | deezer | local | embedded | null
+  // cover_manual：1=用户亲自确认过，任何自动流程都不得覆盖
+  {
+    to: 3,
+    up: (db) => {
+      const cols = db.prepare("PRAGMA table_info(tracks)").all().map((c) => c.name)
+      const add = (name, ddl) => {
+        if (!cols.includes(name)) db.exec(`ALTER TABLE tracks ADD ${ddl}`)
+      }
+      add('cover_source', 'COLUMN cover_source TEXT')
+      add('cover_manual', 'COLUMN cover_manual INTEGER NOT NULL DEFAULT 0')
+      add('cover_updated_at', 'COLUMN cover_updated_at TEXT')
+      add('cover_checked_at', 'COLUMN cover_checked_at TEXT')
+      db.exec('CREATE INDEX IF NOT EXISTS idx_tracks_cover ON tracks(cover_path)')
+    }
   }
 ]
 

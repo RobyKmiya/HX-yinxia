@@ -260,10 +260,12 @@ export interface Appearance {
   glass: boolean
   motion: MotionMode
   acrylic: boolean
+  /** 0.5.0：动效包（M4 入场动画可直接注册后在这里切换） */
+  motionPack?: string
 }
 
 export const DEFAULT_APPEARANCE: Appearance = {
-  themeId: 'bluewhite', glass: true, motion: 'full', acrylic: false
+  themeId: 'bluewhite', glass: true, motion: 'full', acrylic: false, motionPack: 'classic'
 }
 
 let currentMotion: MotionMode = 'full'

@@ -1,0 +1,64 @@
+/* ============================================================================
+ * 音匣 · 动效包（M4 入场动画替换区）
+ * ----------------------------------------------------------------------------
+ * 这是全站唯一的「入场 / 过渡」定义文件。要换成 MiniMax M4 的设计动画时，
+ * 只改这个文件（或调用 motion.ts 的 registerMotionPack 注入同名 token），
+ * 不需要动 App.vue / style.css 里的任何组件。
+ *
+ * 约定（组件只用这几样，替换时保持名称不变即可）：
+ *   .mo-panel   —— 面板/侧栏入场（左栏、右侧队列、设置块）
+ *   .mo-row     —— 列表行入场（曲库行、文件夹行、队列行）
+ *   .mo-dialog  —— 弹层/右键菜单/封面选择器入场
+ *   .mo-view    —— 主视图切换（曲库 ↔ 设置 ↔ 统计）
+ *   --mo-stagger—— 列表行逐行延迟（由组件写入内联 animation-delay）
+ *
+ * 三档降级由 html[data-motion] 控制，reduced/off 时不得出现位移与缩放。
+ * ==========================================================================*/
+:root {
+  --mo-dur-fast: 130ms;
+  --mo-dur: 220ms;
+  --mo-dur-slow: 380ms;
+  --mo-ease: cubic-bezier(0.22, 0.61, 0.36, 1);
+  --mo-ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --mo-enter-shift: 12px;
+  --mo-enter-scale: 0.985;
+  --mo-stagger: 24ms;
+}
+
+@keyframes mo-panel-in {
+  from { opacity: 0; transform: translate3d(calc(-1 * var(--mo-enter-shift)), 0, 0); }
+  to { opacity: 1; transform: translate3d(0, 0, 0); }
+}
+@keyframes mo-row-in {
+  from { opacity: 0; transform: translate3d(0, calc(var(--mo-enter-shift) * 0.6), 0); }
+  to { opacity: 1; transform: translate3d(0, 0, 0); }
+}
+@keyframes mo-dialog-in {
+  from { opacity: 0; transform: translate3d(0, 6px, 0) scale(var(--mo-enter-scale)); }
+  to { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
+}
+@keyframes mo-view-in {
+  from { opacity: 0; transform: translate3d(0, 8px, 0); }
+  to { opacity: 1; transform: translate3d(0, 0, 0); }
+}
+
+.mo-panel { animation: mo-panel-in var(--mo-dur-slow) var(--mo-ease-out) both; }
+.mo-row { animation: mo-row-in var(--mo-dur) var(--mo-ease-out) both; }
+.mo-dialog { animation: mo-dialog-in var(--mo-dur) var(--mo-ease-out) both; }
+.mo-view { animation: mo-view-in var(--mo-dur-slow) var(--mo-ease-out) both; }
+
+/* 降级：reduced 只保留透明度，off 全部关闭 */
+html[data-motion='reduced'] .mo-panel,
+html[data-motion='reduced'] .mo-row,
+html[data-motion='reduced'] .mo-dialog,
+html[data-motion='reduced'] .mo-view {
+  animation-duration: 120ms;
+  animation-name: mo-fade-only;
+}
+html[data-motion='reduced'] { --mo-enter-shift: 0px; --mo-enter-scale: 1; }
+@keyframes mo-fade-only { from { opacity: 0; } to { opacity: 1; } }
+
+html[data-motion='off'] .mo-panel,
+html[data-motion='off'] .mo-row,
+html[data-motion='off'] .mo-dialog,
+html[data-motion='off'] .mo-view { animation: none !important; }

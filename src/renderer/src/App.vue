@@ -6,11 +6,17 @@ import ConvertPanel from './ConvertPanel.vue'
 import ClipPanel from './ClipPanel.vue'
 import type { TrackRow } from './types'
 import { THEMES, GRADIENTS, LIVE_BGS, DEFAULT_APPEARANCE, applyAppearance } from './theme'
+import ContextMenu, { type MenuItem } from './components/ContextMenu.vue'
+import CoverPicker from './components/CoverPicker.vue'
+import { applyMotion, installMotionBridge } from './motion'
 
 const store = useLibraryStore()
 const player = usePlayerStore()
 const searchInput = ref('')
 const activeNav = ref('library')
+// 0.5.0：右键菜单 / 封面选择器
+const ctxMenu = ref<{ open: boolean; x: number; y: number; items: MenuItem[] }>({ open: false, x: 0, y: 0, items: [] })
+const coverPicker = ref<{ open: boolean; track: TrackRow | null }>({ open: false, track: null })
 const saveViewOpen = ref(false)
 const newPlaylistName = ref('')
 const renamingName = ref('')
@@ -280,6 +286,7 @@ function onSearch() {
 function switchNav(item: { key: string; label: string }) {
   activeNav.value = item.key
   if (item.key === 'library') {
+    store.activeFolder = null
     store.backToLibrary()
   } else if (item.key === 'favorite') {
     store.context = 'favorites'
@@ -393,6 +400,86 @@ function addRule() {
   rulesDraft.value.conditions.push({ field: 'rating', op: 'gte', value: 4 })
 }
 
+// ---- 0.5.0 文件夹 / 封面 / 右键菜单 ----
+async function refreshFolders() {
+  await store.loadFolders()
+}
+function onCoverSize(e: Event) {
+  store.setCoverSize(Number((e.target as HTMLInputElement).value))
+}
+function openCtx(e: MouseEvent, items: MenuItem[]) {
+  ctxMenu.value = { open: true, x: e.clientX, y: e.clientY, items }
+}
+function closeCtx() {
+  ctxMenu.value.open = false
+}
+function openCoverPicker(t: TrackRow) {
+  coverPicker.value = { open: true, track: t }
+}
+function coverRowApplied(row: TrackRow) {
+  store.applyCoverRow(row)
+  coverPicker.value = { open: false, track: null }
+}
+function folderContextMenu(e: MouseEvent, f: { path: string; name: string; exists: boolean }) {
+  openCtx(e, [
+    { label: '只看这个文件夹', action: () => store.setFolder(f.path).then(() => (activeNav.value = 'library')) },
+    { label: '在资源管理器里打开', disabled: !f.exists, action: () => store.openFolder(f.path) },
+    { sep: true },
+    { label: '只重扫这个文件夹', hint: '不动机器别的目录', action: () => store.rescanFolder(f.path) },
+    { sep: true },
+    { label: '从曲库移除（保留曲目）', action: () => store.removeFolder(f.path, false) },
+    { label: '移除并清理曲目记录', hint: '不删磁盘文件', danger: true, action: () => store.removeFolder(f.path, true) }
+  ])
+}
+function rowContextMenu(e: MouseEvent, t: TrackRow, i: number) {
+  const multi = store.selected.length > 1 && store.selected.includes(t.id)
+  openCtx(e, [
+    {
+      label: multi ? `播放选中的 ${store.selected.length} 首` : '播放',
+      action: () => {
+        if (multi) {
+          player.playTracks(store.rows.filter((r) => store.selected.includes(r.id)), 0)
+        } else rowPlay(t, i)
+      }
+    },
+    {
+      label: '加入播放队列',
+      action: () => {
+        const rows = multi ? store.rows.filter((r) => store.selected.includes(r.id)) : [t]
+        player.queue = [...player.queue, ...rows]
+        store.message = `已追加 ${rows.length} 首到播放队列`
+      }
+    },
+    { label: t.favorite ? '取消红心' : '加红心', action: () => store.favRow(t) },
+    { sep: true },
+    { label: t.cover ? '换封面 / 搜网上封面' : '搜网上封面', hint: t.coverSource || '', action: () => openCoverPicker(t) },
+    { label: '自动检索这一首', action: () => autoCoverOne(t) },
+    { label: '清除封面', disabled: !t.cover, action: () => clearCoverOf(t) },
+    { sep: true },
+    { label: '打开所在文件夹', action: () => store.revealTrack(t) }
+  ])
+}
+async function autoCoverOne(t: TrackRow) {
+  store.message = `正在为「${t.title}」检索封面…`
+  try {
+    const r = await window.yinxia.coverAutoOne(t.id)
+    if (r?.applied) {
+      const row = await window.yinxia.getTrack(t.id)
+      if (row) store.applyCoverRow(row)
+      store.message = `已自动导入封面（匹配 ${r.score ?? '?'} 分）`
+    } else {
+      store.message = `没有足够可信的封面（最高 ${r?.candidates?.[0]?.score ?? 0} 分），已打开选择器让你挑`
+      openCoverPicker(t)
+    }
+  } catch (e) {
+    store.message = `检索失败：${String((e as Error)?.message || e).slice(0, 120)}`
+  }
+}
+async function clearCoverOf(t: TrackRow) {
+  const r = await window.yinxia.coverClear(t.id)
+  if (r?.row) store.applyCoverRow(r.row)
+}
+
 const pct = computed(() => {
   const s = store.scanning
   if (!s || !s.total) return '4%'
@@ -462,6 +549,15 @@ onMounted(() => {
   void store.load()
   void store.loadPlaylists()
   void store.loadViews()
+  void store.loadFolders()
+  installMotionBridge()
+  window.yinxia.onCoverProgress((p) => {
+    store.coverProgress = p
+  })
+  window.yinxia.onCoverDone(() => {
+    store.coverProgress = null
+    void store.reloadCurrent()
+  })
   player.init()
   window.yinxia.onScanProgress((p) => {
     store.scanning = p
@@ -498,6 +594,7 @@ onMounted(() => {
     if (s.appearance) {
       appearance.value = { ...DEFAULT_APPEARANCE, ...s.appearance }
       applyAppearance({ ...appearance.value })
+      applyMotion((appearance.value as any).motion, (appearance.value as any).motionPack)
     }
     player.applyAudioSettings()
   })
@@ -565,6 +662,28 @@ watch(activeLyricIdx, (i) => {
         </button>
       </nav>
 
+      <!-- 0.5.0 本地文件夹（酷狗式：左栏直接管理音乐目录） -->
+      <div class="fx-block mo-panel">
+        <div class="fx-head">
+          <span class="fx-title">本地文件夹</span>
+          <button class="fx-add" title="添加音乐文件夹" @click="store.addFolder().then(refreshFolders)">＋</button>
+        </div>
+        <div v-if="!store.folders.length" class="fx-empty">还没有音乐文件夹，点 ＋ 添加</div>
+        <div
+          v-for="f in store.folders"
+          :key="f.path"
+          class="fx-item"
+          :class="{ on: store.activeFolder === f.path, dead: !f.exists }"
+          :title="f.path"
+          @click="store.setFolder(f.path)"
+          @contextmenu.prevent="folderContextMenu($event, f)"
+        >
+          <span class="fx-dot" />
+          <span class="fx-name">{{ f.name }}</span>
+          <span class="fx-count">{{ f.trackCount }}</span>
+        </div>
+      </div>
+
       <!-- 歌单列表 -->
       <div v-if="store.showPlaylistList" class="pl-list">
         <div
@@ -607,7 +726,18 @@ watch(activeLyricIdx, (i) => {
         </select>
         <button class="btn ghost thin" @click="filterCycle">{{ filterLabel }}</button>
         <button class="btn ghost thin" @click="saveViewOpen = !saveViewOpen">存视图</button>
-        <button class="btn ghost thin" :disabled="!!store.scanning" @click="store.rescan()">重扫</button>
+        <div class="seg-group" title="列表 / 封面墙">
+          <button class="seg" :class="{ on: store.viewMode === 'list' }" @click="store.setViewMode('list')">列表</button>
+          <button class="seg" :class="{ on: store.viewMode === 'grid' }" @click="store.setViewMode('grid')">封面墙</button>
+        </div>
+        <label class="coverzoom" title="封面 / 专辑图大小">
+          <span>封面</span>
+          <input type="range" min="28" max="140" :value="store.coverSize" @input="onCoverSize" />
+        </label>
+        <button class="btn ghost thin" :disabled="!!store.coverProgress" @click="store.batchCover()">
+          {{ store.coverProgress ? `补封面 ${store.coverProgress.done}/${store.coverProgress.total || '…'}` : '自动补封面' }}
+        </button>
+        <button class="btn ghost thin" :disabled="!!store.scanning" @click="store.rescan().then(refreshFolders)">重扫</button>
         <button class="btn primary thin" :disabled="!!store.scanning" @click="store.addFolder()">＋ 一键导入</button>
       </header>
 
@@ -902,6 +1032,29 @@ watch(activeLyricIdx, (i) => {
             </div>
           </div>
 
+          <div
+            v-else-if="store.viewMode === 'grid' && store.context !== 'settings'"
+            class="cover-grid"
+            :style="{ '--cover-size': store.coverSize + 'px' }"
+          >
+            <div
+              v-for="(t, i) in store.rows"
+              :key="'g' + t.id"
+              class="grid-card mo-row"
+              :class="{ playing: player.current && player.current.id === t.id, missing: t.missing }"
+              @click="rowSel(t, i, $event)"
+              @dblclick="rowPlay(t, i)"
+              @contextmenu.prevent="rowContextMenu($event, t, i)"
+            >
+              <div class="grid-cover">
+                <img v-if="t.cover" :src="coverUrl(t)" loading="lazy" alt="" />
+                <span v-else class="cover-fallback">♪</span>
+              </div>
+              <div class="grid-title">{{ t.title }}</div>
+              <div class="grid-artist">{{ t.artist || '未知艺人' }}</div>
+            </div>
+          </div>
+
           <table v-else-if="store.context !== 'settings'" class="lib">
             <thead>
               <tr>
@@ -923,12 +1076,13 @@ watch(activeLyricIdx, (i) => {
                 :class="{ missing: t.missing, playing: player.current && player.current.id === t.id, sel: store.selected.includes(t.id) }"
                 @click="rowSel(t, i, $event)"
                 @dblclick="rowPlay(t, i)"
+                @contextmenu.prevent="rowContextMenu($event, t, i)"
               >
                 <td class="c-check"><input type="checkbox" :checked="store.selected.includes(t.id)" @click.stop="rowSel(t, i, $event)" /></td>
                 <td class="c-fav"><span class="fav" :class="{ on: !!t.favorite }" @click.stop="store.favRow(t)">♥</span></td>
                 <td class="c-rate"><span class="rate" :title="'左键循环全星，Ctrl+点击=半星'" @click.stop="rowStar(t, $event)">{{ stars(t.rating) }}</span></td>
                 <td class="c-cover">
-                  <div class="cover-thumb">
+                  <div class="cover-thumb" :style="{ width: store.coverSize + 'px', height: store.coverSize + 'px' }">
                     <img v-if="t.cover" :src="coverUrl(t)" loading="lazy" alt="" @error="($event.target as HTMLImageElement).style.display = 'none'" />
                     <span v-else class="cover-fallback">♪</span>
                   </div>
@@ -1037,7 +1191,14 @@ watch(activeLyricIdx, (i) => {
       </div>
 
       <footer class="playerbar" :class="{ playing: player.playing }">
-        <div class="pb-cover">♪</div>
+        <div class="pb-cover">
+          <img
+            v-if="player.current && player.current.cover"
+            :src="coverUrl(player.current as TrackRow)"
+            alt=""
+          />
+          <template v-else>♪</template>
+        </div>
         <div class="pb-meta">
           <div class="pb-title">{{ player.current ? player.current.title : '选择歌曲开始播放' }}</div>
           <div class="pb-sub">
@@ -1073,5 +1234,9 @@ watch(activeLyricIdx, (i) => {
       </footer>
     </div>
   </div>
+
+  <!-- 0.5.0：右键菜单 + 封面选择器（挂在根节点，避免被表格滚动裁切） -->
+  <ContextMenu :open="ctxMenu.open" :x="ctxMenu.x" :y="ctxMenu.y" :items="ctxMenu.items" @close="closeCtx" />
+  <CoverPicker :open="coverPicker.open" :track="coverPicker.track" @close="coverPicker = { open: false, track: null }" @applied="coverRowApplied" />
   </div>
 </template>

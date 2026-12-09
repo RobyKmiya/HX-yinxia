@@ -140,6 +140,25 @@ contextBridge.exposeInMainWorld('yinxia', {
   clipProjectImport: (payload) => ipcRenderer.invoke('clip:project-import', payload),
   onClipProgress: (cb) => ipcRenderer.on('clip:progress', (_e, p) => cb(p)),
 
+  // 0.5.0：本地文件夹管理
+  listFolders: () => ipcRenderer.invoke('lib:folders'),
+  folderTree: (root) => ipcRenderer.invoke('lib:folder-tree', root),
+  rescanFolder: (root) => ipcRenderer.invoke('lib:folder-rescan', root),
+  removeFolder: (root, opts) => ipcRenderer.invoke('lib:folder-remove', root, opts),
+  openFolder: (root) => ipcRenderer.invoke('lib:folder-open', root),
+  revealPath: (p) => ipcRenderer.invoke('lib:reveal', p),
+
+  // 0.5.0：封面检索 / 导入 / 人工修正
+  coverSearch: (track) => ipcRenderer.invoke('cover:search', track),
+  coverApply: (payload) => ipcRenderer.invoke('cover:apply', payload),
+  coverUpload: (trackId) => ipcRenderer.invoke('cover:upload', trackId),
+  coverClear: (trackId) => ipcRenderer.invoke('cover:clear', trackId),
+  coverAutoOne: (trackId) => ipcRenderer.invoke('cover:auto-one', trackId),
+  coverBatch: (opts) => ipcRenderer.invoke('cover:batch', opts),
+  coverCancel: () => ipcRenderer.invoke('cover:cancel'),
+  onCoverProgress: (cb) => ipcRenderer.on('cover:progress', (_e, p) => cb(p)),
+  onCoverDone: (cb) => ipcRenderer.on('cover:done', (_e, r) => cb(r)),
+
   onScanProgress: (cb) => ipcRenderer.on('scan:progress', (_e, p) => cb(p)),
   onScanDone: (cb) => ipcRenderer.on('scan:done', (_e, r) => cb(r)),
   onLibraryEvent: (cb) => ipcRenderer.on('library:event', (_e, ev) => cb(ev))

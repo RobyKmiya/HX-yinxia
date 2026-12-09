@@ -1,5 +1,5 @@
 import { defineStore } from 'pinia'
-import type { ScanReport, TrackRow } from './types'
+import type { FolderRoot, ScanReport, TrackRow } from './types'
 import { usePlayerStore } from './player'
 
 type SortKey = string
@@ -45,6 +45,12 @@ interface LibraryState {
   views: { id: number; name: string; sort: string; filter: any }[]
   showPlaylistList: boolean
   saveViewName: string
+  // 0.5.0 文件夹管理 / 封面尺寸
+  folders: FolderRoot[]
+  activeFolder: string | null
+  viewMode: 'list' | 'grid'
+  coverSize: number
+  coverProgress: { total: number; done: number; applied: number; skipped: number; current: string } | null
 }
 
 export const useLibraryStore = defineStore('library', {
@@ -67,7 +73,12 @@ export const useLibraryStore = defineStore('library', {
     playlists: [],
     views: [],
     showPlaylistList: false,
-    saveViewName: ''
+    saveViewName: '',
+    folders: [],
+    activeFolder: null,
+    viewMode: (localStorage.getItem('yx.viewMode') as 'list' | 'grid') || 'list',
+    coverSize: Number(localStorage.getItem('yx.coverSize')) || 46,
+    coverProgress: null
   }),
   getters: {
     // 当前表格内容（曲库/收藏=tracks；歌单=playlistRows）
@@ -90,8 +101,9 @@ export const useLibraryStore = defineStore('library', {
           sort: this.sort,
           limit: 2000,
           favoriteOnly: this.favoriteOnly || undefined,
-          minRating: this.minRating > 0 ? this.minRating : undefined
-        })
+          minRating: this.minRating > 0 ? this.minRating : undefined,
+          folder: this.activeFolder || undefined
+        } as any)
         this.tracks = res.rows
         this.total = res.total
       } finally {
@@ -323,6 +335,72 @@ export const useLibraryStore = defineStore('library', {
       if (j >= 0) this.playlistRows[j] = row
       const player = usePlayerStore()
       if (player.current && player.current.id === row.id) player.current = row
+    },
+
+    // ---- 0.5.0 文件夹管理 ----
+    async loadFolders() {
+      this.folders = await window.yinxia.listFolders()
+    },
+    async setFolder(path: string | null) {
+      this.activeFolder = path
+      this.context = 'library'
+      this.activePlaylistId = null
+      this.clearSelection()
+      await this.load()
+    },
+    setViewMode(mode: 'list' | 'grid') {
+      this.viewMode = mode
+      localStorage.setItem('yx.viewMode', mode)
+    },
+    setCoverSize(px: number) {
+      this.coverSize = Math.max(28, Math.min(160, Math.round(px)))
+      localStorage.setItem('yx.coverSize', String(this.coverSize))
+    },
+    async rescanFolder(root: string) {
+      this.message = ''
+      this.scanning = { total: 0, done: 0, file: '' }
+      try {
+        const r = await window.yinxia.rescanFolder(root)
+        if (r && (r as any).error) this.message = `重扫失败：${(r as any).message || (r as any).error}`
+        else if (r) this.lastReport = r as ScanReport
+      } finally {
+        this.scanning = null
+      }
+      await this.load()
+      await this.loadFolders()
+    },
+    async removeFolder(root: string, purgeTracks: boolean) {
+      const r = await window.yinxia.removeFolder(root, { purgeTracks })
+      if (this.activeFolder && this.activeFolder.toLowerCase().startsWith(root.toLowerCase())) {
+        this.activeFolder = null
+      }
+      await this.loadFolders()
+      await this.load()
+      this.message = `已移除文件夹${purgeTracks ? `，并清理 ${r.removedTracks} 条曲库记录（磁盘文件未动）` : '（曲目仍在曲库中）'}`
+    },
+    async openFolder(root: string) {
+      const r = await window.yinxia.openFolder(root)
+      if (r && (r as any).error) this.message = `打开目录失败：${(r as any).error}`
+    },
+    async revealTrack(t: TrackRow) {
+      await window.yinxia.revealPath(t.path)
+    },
+
+    // ---- 0.5.0 封面 ----
+    applyCoverRow(row: TrackRow) {
+      if (row) this.replaceRow(row)
+      this.message = '封面已更新'
+    },
+    async batchCover() {
+      this.coverProgress = { total: 0, done: 0, applied: 0, skipped: 0, current: '' }
+      try {
+        const r = await window.yinxia.coverBatch({ onlyMissing: true, limit: 800 })
+        if (r && (r as any).error) this.message = `补封面失败：${(r as any).message || (r as any).error}`
+        else this.message = `补封面完成：成功 ${r.applied} · 跳过 ${r.skipped} · 失败 ${r.failed}`
+      } finally {
+        this.coverProgress = null
+      }
+      await this.reloadCurrent()
     }
   }
 })

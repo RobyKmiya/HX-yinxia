@@ -15,8 +15,39 @@ export interface TrackRow {
   bitDepth: number | null
   channels?: number | null
   cover: string | null
+  coverSource?: string | null
+  coverManual?: number
   addedAt: string
   missing: number
+}
+
+export interface CoverCandidate {
+  source: string
+  sourceId?: string
+  title: string
+  artist: string
+  album: string
+  coverUrl: string
+  thumbUrl?: string
+  score: number
+}
+
+export interface FolderRoot {
+  path: string
+  name: string
+  parent?: string
+  exists: boolean
+  trackCount: number
+  missingCount: number
+  noCoverCount: number
+  bytes: number
+}
+
+export interface FolderGroup {
+  name: string
+  path: string
+  count: number
+  cover: string
 }
 
 export interface ScanProgress {
@@ -162,6 +193,23 @@ export interface YinxiaBridge {
   bgSet: (patch: Record<string, any>) => Promise<Record<string, any>>
   onBackgroundChanged: (cb: (b: Record<string, any>) => void) => void
   backgroundSync: (payload: Record<string, any>) => void
+
+  // 0.5.0 文件夹管理 / 封面
+  listFolders: () => Promise<FolderRoot[]>
+  folderTree: (root: string) => Promise<FolderGroup[]>
+  rescanFolder: (root: string) => Promise<ScanReport | { error: string; message?: string }>
+  removeFolder: (root: string, opts?: { purgeTracks?: boolean }) => Promise<{ removedTracks: number; folder: string }>
+  openFolder: (root: string) => Promise<{ ok?: boolean; error?: string }>
+  revealPath: (p: string) => Promise<boolean>
+  coverSearch: (track: { title: string; artist?: string | null; album?: string | null }) => Promise<CoverCandidate[] | { error: string; candidates: CoverCandidate[] }>
+  coverApply: (payload: { trackId: number; url?: string; coverUrl?: string; source?: string }) => Promise<{ ok?: boolean; row?: TrackRow; error?: string; message?: string }>
+  coverUpload: (trackId: number) => Promise<{ ok?: boolean; row?: TrackRow; canceled?: boolean; error?: string; message?: string }>
+  coverClear: (trackId: number) => Promise<{ ok: boolean; row: TrackRow }>
+  coverAutoOne: (trackId: number) => Promise<{ trackId: number; applied: boolean; cover?: string; candidates: CoverCandidate[]; score?: number }>
+  coverBatch: (opts?: { ids?: number[] | null; onlyMissing?: boolean; minScore?: number; limit?: number }) => Promise<{ total: number; done: number; applied: number; skipped: number; failed: number; stopped: boolean }>
+  coverCancel: () => Promise<boolean>
+  onCoverProgress: (cb: (p: { total: number; done: number; applied: number; skipped: number; current: string }) => void) => void
+  onCoverDone: (cb: (r: any) => void) => void
 
   onScanProgress: (cb: (p: ScanProgress) => void) => void
   onScanDone: (cb: (r: ScanReport) => void) => void

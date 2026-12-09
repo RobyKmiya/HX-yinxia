@@ -2,6 +2,21 @@
 
 蓝白色调的本地音乐管理播放器。设计方案：`D:\DSH\ZCODE\designs-20261120\01-音匣-设计方案.md`
 
+## 0.5.0 起：仓库化与云端出包
+
+- 仓库：GitHub `RobyKmiya/HX-yinxia`（源码 + 工作流）
+- 出包纪律：**本机不编译**。改版本号 → 打 `vX.Y.Z` 标签 → Actions 在 `windows-latest` 上 `npm ci && npm run build && electron-builder` → 自动发 Release → 本机下载安装
+- 安装包命名：`YinXia-<版本>-setup.exe`，Release 附带 `SHA256SUMS.txt`
+- WASAPI 独占侧车（`resources/bin/yinxia-wasapi.exe`）随仓库提交，CI 不重复编 Rust（Rust 源码在 `native/yinxia-wasapi/`，需要时本机单独编 release 后再提交）
+- 手动触发：Actions → `build-desktop` → Run workflow（只出 artifact，不发 Release）
+
+## 0.5.0 新增能力
+
+- **文件库管理**：左栏文件夹树 + 右键菜单（只看/重扫单目录/打开目录/移出曲库），单根重扫不影响其他目录
+- **封面自动化**：缺封面按歌名联网检索（iTunes + Deezer），≥80 分自动导入；识别错可改选候选 / 贴图片地址 / 选本地图片 / 清除
+- **封面缩放**：顶栏滑杆控制列表缩略图与封面墙尺寸；列表 / 封面墙一键切换
+- **动效接口**：`src/renderer/src/motion-pack.css` + `motion.ts`，给 MiniMax M4 的入场动画预留替换位（见 `docs/MOTION-M4.md`）
+
 ## 当前状态（2026-11-20）
 **M0 ✅ + M1 ✅ + M2 ✅ + M3 ✅ + M4 ✅ 已验收**：
 - M0 曲库底座：SQLite 曲库、扫描器（music-metadata + 文件名兜底 + 乱码修复）、chokidar 实时监视、蓝白 UI

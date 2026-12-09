@@ -24,7 +24,8 @@ ON CONFLICT(path) DO UPDATE SET
   genre=@genre, year=@year, track_no=@trackNo, disc=@disc,
   duration_s=@duration, bitrate=@bitrate, sample_rate=@sampleRate,
   bit_depth=@bitDepth, channels=@channels, format=@format, container=@container,
-  cover_path=@cover, modified_at=@modifiedAt, missing=0`
+  cover_path=CASE WHEN @cover IS NULL AND tracks.cover_manual=1 THEN tracks.cover_path ELSE @cover END,
+  modified_at=@modifiedAt, missing=0`
 
 /** 路径规范化比较键：统一分隔符 + 小写 */
 export function normPath(p) {

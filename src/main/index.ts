@@ -52,6 +52,8 @@ import { decodeRange, exportClip, clipOutputPath, PREVIEW_LIMIT_SEC } from './co
 import { exportTimeline } from './core/timeline-export.mjs'
 import { saveProject, listProjects, loadProject, deleteProject, buildProjectFile, parseProjectFile, PROJECT_EXT } from './core/projects.mjs'
 import { EngineC } from './core/engineC.mjs'
+import { listFolderRoots, folderTree, rescanRoot, removeFolderRoot } from './core/folders.mjs'
+import { searchOnline, downloadCover, applyCoverPath, clearCover, importLocalCover, autoCoverForTrack, batchAutoCover } from './core/covers.mjs'
 import { parseFile as parseAudioMeta } from 'music-metadata'
 
 // 启动取证日志（无论从 shell/资源管理器/快捷方式启动都可查）
@@ -103,6 +105,7 @@ let preFeed: FeedSlot | null = null // 预解码好的下一首（等接缝）
 let miniDragStart = null // mini 手动拖动起点 {x,y}
 const miniSnapEnabled = true
 let rgScanCancel = false // ReplayGain 批量扫描取消标志
+let coverBatchCancel = false // 0.5.0 批量补封面取消标志
 
 // 引擎C：WASAPI 独占输出（M6 顺序4）。侧车 exe 打包态在 resources/bin，开发态在 native/.../target/release
 function sidecarPath(): string | null {
@@ -646,6 +649,112 @@ function registerIpc() {
       bootLog(`rescan: 异常 ${String((err as Error)?.message || err)}`)
       return { error: 'scan-failed', message: String((err as Error)?.message || err) }
     }
+  })
+  // ---------- 0.5.0：本地文件夹管理 ----------
+  ipcMain.handle('lib:folders', () => listFolderRoots(db, settings))
+  ipcMain.handle('lib:folder-tree', (_e, root) => folderTree(db, String(root || '')))
+  ipcMain.handle('lib:folder-rescan', async (_e, root) => {
+    try {
+      const report = await rescanRoot(db, String(root || ''), COVERS_DIR, (p) => send('scan:progress', p))
+      send('scan:done', report)
+      const lyr = autoPairLyrics(db, settings)
+      if (lyr?.paired) send('lyric:paired', lyr)
+      bootLog(`folder-rescan: ${root} scanned=${report?.scanned} added=${report?.added}`)
+      return report
+    } catch (err) {
+      bootLog(`folder-rescan: 异常 ${String((err as Error)?.message || err)}`)
+      return { error: 'scan-failed', message: String((err as Error)?.message || err) }
+    }
+  })
+  ipcMain.handle('lib:folder-remove', (_e, root, opts) => {
+    const r = removeFolderRoot(db, DATA_DIR, settings, String(root || ''), opts || {})
+    saveSettings(DATA_DIR, settings)
+    try {
+      startWatcher(db, settings.folders, COVERS_DIR, (ev) => send('library:event', ev))
+    } catch {
+      /* 监视器重启失败不影响移除结果 */
+    }
+    bootLog(`folder-remove: ${root} 记录 ${r.removedTracks} 条`)
+    send('library:event', { kind: 'folders-changed', folder: root })
+    return r
+  })
+  ipcMain.handle('lib:folder-open', async (_e, root) => {
+    if (!root || !existsSync(String(root))) return { error: 'not-exists' }
+    const msg = await shell.openPath(String(root))
+    return msg ? { error: msg } : { ok: true }
+  })
+  ipcMain.handle('lib:reveal', (_e, filePath) => {
+    if (filePath && existsSync(String(filePath))) shell.showItemInFolder(String(filePath))
+    return true
+  })
+
+  // ---------- 0.5.0：封面检索 / 导入 / 人工改选 ----------
+  ipcMain.handle('cover:search', async (_e, track) => {
+    try {
+      return await searchOnline(track || {}, { limit: 8 })
+    } catch (err) {
+      bootLog(`cover:search 失败 ${String((err as Error)?.message || err)}`)
+      return { error: 'search-failed', message: String((err as Error)?.message || err), candidates: [] }
+    }
+  })
+  ipcMain.handle('cover:apply', async (_e, payload) => {
+    const { trackId, url, coverUrl, source } = payload || {}
+    const target = url || coverUrl
+    if (!trackId || !target) return { error: 'bad-args' }
+    try {
+      const file = await downloadCover(String(target), COVERS_DIR)
+      applyCoverPath(db, trackId, file, { source: source || 'online', manual: 1 })
+      return { ok: true, row: getTrack(db, trackId) }
+    } catch (err) {
+      bootLog(`cover:apply 失败 ${String((err as Error)?.message || err)}`)
+      return { error: 'download-failed', message: String((err as Error)?.message || err) }
+    }
+  })
+  ipcMain.handle('cover:upload', async (_e, trackId) => {
+    const r = await dialog.showOpenDialog(win, {
+      title: '选择封面图片',
+      properties: ['openFile'],
+      filters: [{ name: '图片', extensions: ['jpg', 'jpeg', 'png', 'webp', 'bmp'] }]
+    })
+    if (r.canceled || !r.filePaths[0]) return { canceled: true }
+    try {
+      const file = importLocalCover(r.filePaths[0], COVERS_DIR)
+      applyCoverPath(db, trackId, file, { source: 'local', manual: 1 })
+      return { ok: true, row: getTrack(db, trackId) }
+    } catch (err) {
+      return { error: 'import-failed', message: String((err as Error)?.message || err) }
+    }
+  })
+  ipcMain.handle('cover:clear', (_e, trackId) => {
+    clearCover(db, trackId)
+    return { ok: true, row: getTrack(db, trackId) }
+  })
+  ipcMain.handle('cover:auto-one', async (_e, trackId) => {
+    try {
+      return await autoCoverForTrack(db, trackId, COVERS_DIR)
+    } catch (err) {
+      return { error: 'search-failed', message: String((err as Error)?.message || err), candidates: [] }
+    }
+  })
+  ipcMain.handle('cover:batch', async (_e, opts) => {
+    coverBatchCancel = false
+    try {
+      const stat = await batchAutoCover(db, COVERS_DIR, {
+        ...(opts || {}),
+        onProgress: (p) => send('cover:progress', p),
+        shouldStop: () => coverBatchCancel
+      })
+      send('cover:done', stat)
+      return stat
+    } catch (err) {
+      const out = { error: 'batch-failed', message: String((err as Error)?.message || err) }
+      send('cover:done', out)
+      return out
+    }
+  })
+  ipcMain.handle('cover:cancel', () => {
+    coverBatchCancel = true
+    return true
   })
   ipcMain.handle('media:duration', (_e, path) => probeDuration(ffmpegPath(), path))
   ipcMain.handle('lib:list', (_e, q) => queryTracks(db, q))

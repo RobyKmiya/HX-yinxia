@@ -35,6 +35,11 @@ export function queryTracks(db, q = {}) {
     args.s = `%${q.search}%`
   }
   if (q.favoriteOnly) where.push('favorite=1')
+  if (q.folder) {
+    // 文件夹视图：按前缀匹配（统一分隔符，大小写不敏感）
+    where.push("lower(substr(replace(path,'/','\\'),1,length(@folder)))=lower(@folder)")
+    args.folder = String(q.folder).replace(/[\\/]+$/, '')
+  }
   if (typeof q.minRating === 'number' && q.minRating > 0) {
     where.push('rating>=@minRating')
     args.minRating = q.minRating
@@ -46,7 +51,8 @@ export function queryTracks(db, q = {}) {
     `SELECT id, path, title, artist, album, format, duration_s AS duration,
             rating, favorite, play_count AS playCount, last_played_at AS lastPlayedAt,
             sample_rate AS sampleRate, bit_depth AS bitDepth, channels, replay_gain AS replayGain,
-            cover_path AS cover, added_at AS addedAt, missing
+            cover_path AS cover, cover_source AS coverSource, cover_manual AS coverManual,
+            added_at AS addedAt, missing
      FROM tracks ${whereSql}
      ORDER BY ${sort} LIMIT ${limit} OFFSET ${offset}`
   ).all(args)
